@@ -65,6 +65,7 @@ extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
 extern fn bsp_wifi_get_state() -> i32;
+extern fn bsp_wifi_set_txpwr(pwr: i32) -> i32;
 extern fn zen_kv_init() -> i32;
 extern fn zen_kv_get(key: char*, out: u8*, cap: u16) -> i32;
 extern fn zen_kv_set(key: char*, val: u8*, len: u16) -> i32;
@@ -114,7 +115,7 @@ let g_shell_q: rtos::rtos_queue_t;
 let g_shell_qbuf: u32[4];
 let g_led_auto_blink: u32 = 0;
 let g_telemetry_log_on: u32 = 0;
-let g_stack_door: u32[640];
+let g_stack_door: u32[512];
 
 // Called by core/door.zc when relay state changes. Active-HIGH on ESP-01S relay board.
 @used
@@ -181,7 +182,14 @@ fn garage_on_http(slot: i32, req: u8*, rlen: usize, hdr_end: usize, tx: u8*, tx_
         }
         let body_len: usize = 0;
         if rlen > hdr_end { body_len = rlen - hdr_end; }
-        let cmd: i32 = garage_parse_cmd(&req[hdr_end], body_len);
+        let cmd: i32 = -1;
+        if body_len > 0 { cmd = garage_parse_cmd(&req[hdr_end], body_len); }
+        if cmd < 0 {
+            // Also check query string `?c=open|close|toggle` on the request line
+            let qlen: usize = hdr_end;
+            if qlen == 0 || qlen > rlen { qlen = rlen; }
+            cmd = garage_parse_cmd(req, qlen);
+        }
         if cmd < 0 {
             let msg: char* = "Bad Request\n";
             zen_httpd_send_response(slot, "400 Bad Request", "text/plain", (u8*)msg, (usize)12);
@@ -319,10 +327,12 @@ fn task_door(_arg: void*) {
                 last_join_try = now;
                 bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
                 let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
+                let _tprc: i32 = bsp_wifi_set_txpwr(60);
             }
         }
         if !net_started && zen_net_is_up() {
             net_started = true;
+            let _tprc: i32 = bsp_wifi_set_txpwr(60);
             zen_mdns_set_hostname("garage");
             let _mrc: i32 = zen_mdns_announce();
             let _hrc: i32 = zen_httpd_start((u16)80);
@@ -392,7 +402,7 @@ fn main() -> int {
         bsp_register_shell_cmd(garage_shell_cmd);
     }
 
-    rtos::rtos_task_create(task_door, NULL, (u8)5, &g_stack_door[0], (u32)640, "Door");
+    rtos::rtos_task_create(task_door, NULL, (u8)5, &g_stack_door[0], (u32)512, "Door");
     rtos::rtos_task_create(task_shell, NULL, (u8)6, app_shell_stack_ptr(), app_shell_stack_words(), "Shell");
 
     rtos::rtos_start(cpu_hz, 1000);
