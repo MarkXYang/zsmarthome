@@ -1,7 +1,7 @@
 # Build
 - Host tests (door core + HTTP auth/parser, Zen-C): `make -C devices/garage-door/firmware test`
 - Device firmware (ESP8266 ESP-01S, Zen-C on zen-rtos):
-  1. Ensure `zen-rtos` (`feature/garage-door` branch) is built once: `make -C ../zen-rtos esp8266-wifi`
+  1. Ensure `zen-rtos` (`main` branch) is built once: `make -C ../zen-rtos esp8266-wifi`
   2. Build garage door firmware: `make -C devices/garage-door/firmware firmware`
   3. Flash to ESP-01S: `make -C devices/garage-door/firmware flash PORT=/dev/ttyUSB0`
 - First-time provisioning over serial shell (`zensh>` at 115200):
