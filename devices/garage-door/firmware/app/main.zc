@@ -87,7 +87,7 @@ raw {
 extern uint32_t  app_shell_stack_words(void);
 extern uint32_t *app_shell_stack_ptr(void);
 #if defined(RTOS_ARCH_XTENSA_LX106)
-#define GARAGE_APP_SHELL_WORDS 640U
+#define GARAGE_APP_SHELL_WORDS 384U
 #else
 #define GARAGE_APP_SHELL_WORDS 1024U
 #endif
