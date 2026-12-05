@@ -70,7 +70,7 @@ $(B)/web_ui.c: ../web/index.html scripts/embed_html.py
 firmware: $(B)/garage_door_esp8266.bin $(B)/garage_door_esp8266.elf
 	@ls -lh $(B)/garage_door_esp8266.elf $(B)/garage_door_esp8266.bin
 
-$(B)/garage_door_esp8266.elf: $(B)/web_ui.c core/door.zc app/garage_http.zc app/led.zc app/main.zc
+$(B)/garage_door_esp8266.elf: $(B)/web_ui.c core/door.zc app/garage_http.zc app/led.zc app/main.zc $(ZENRTOS_SRCS)
 	@mkdir -p $(B)
 	$(ZC) transpile --freestanding core/door.zc -o $(B)/door_zc.c
 	$(ZC) transpile --freestanding app/garage_http.zc -o $(B)/garage_http_zc.c
