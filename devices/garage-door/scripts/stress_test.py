@@ -14,8 +14,8 @@ import urllib.parse
 import urllib.request
 
 
-def http_req(url: str, method: str = "GET", timeout: float = 4.0):
-    req = urllib.request.Request(url, method=method)
+def http_req(url: str, method: str = "GET", headers: dict | None = None, timeout: float = 4.0):
+    req = urllib.request.Request(url, method=method, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, json.loads(r.read().decode("utf-8"))
 
@@ -31,8 +31,11 @@ def get_door(base: str):
 
 
 def send_cmd(base: str, token: str, cmd: str):
-    q = urllib.parse.urlencode({"t": token, "c": cmd})
-    return http_req(f"{base}/api/door?{q}", method="POST")
+    return http_req(
+        f"{base}/api/door?t={token}&c={cmd}",
+        method="POST",
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
 
 def run_step(base: str, token: str, cmd: str, want_transit: str, want_final: str, wait_s: float):
