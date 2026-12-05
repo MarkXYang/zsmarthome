@@ -84,6 +84,11 @@ extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
 extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
 extern fn bsp_uart_putdec(val: u32);
+extern fn bsp_uart_puthex(val: u32);
+extern fn wifi_heap_free_bytes() -> u32;
+extern fn wifi_heap_oom_count() -> u32;
+extern fn bsp_rtc_diag_take_prev(out: u32*) -> bool;
+extern fn bsp_rtc_diag_mark(step: u32, tick: u32, heap_free: u32, oom_cnt: u32);
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
 extern fn bsp_wifi_disconnect() -> i32;
 extern fn bsp_wifi_get_state() -> i32;
@@ -137,6 +142,42 @@ let g_door_token: char[36];
 let g_door_ready: bool = false;
 let g_sensor_mode: u32 = 0;
 let g_sensor_db: Debouncer;
+let g_last_crash: u32[7];
+let g_has_crash: bool = false;
+
+fn crash_print_uart() {
+    if !g_has_crash {
+        bsp_uart_puts("[crash] No saved reset breadcrumb.\n");
+        return;
+    }
+    bsp_uart_puts("[crash] tick="); bsp_uart_putdec(g_last_crash[0]);
+    bsp_uart_puts(" step="); bsp_uart_putdec(g_last_crash[1]);
+    bsp_uart_puts(" crit_d="); bsp_uart_putdec(g_last_crash[2]);
+    bsp_uart_puts(" crit_ra="); bsp_uart_puthex(g_last_crash[3]);
+    bsp_uart_puts(" nmi_epc3="); bsp_uart_puthex(g_last_crash[4]);
+    bsp_uart_puts(" heap="); bsp_uart_putdec(g_last_crash[5]);
+    bsp_uart_puts(" oom="); bsp_uart_putdec(g_last_crash[6]);
+    bsp_uart_puts("\n");
+}
+
+fn crash_format_json(buf: char*, cap: usize) -> usize {
+    let n: usize = 0;
+    raw {
+        extern int snprintf(char *str, size_t size, const char *format, ...);
+        if (!g_has_crash) {
+            n = (size_t)snprintf(buf, cap, "{\"present\":false}");
+        } else {
+            n = (size_t)snprintf(
+                buf, cap,
+                "{\"present\":true,\"tick\":%u,\"step\":%u,\"crit_depth\":%u,\"crit_ra\":\"0x%08X\",\"nmi_epc3\":\"0x%08X\",\"heap\":%u,\"oom\":%u}",
+                (unsigned)g_last_crash[0], (unsigned)g_last_crash[1], (unsigned)g_last_crash[2],
+                (unsigned)g_last_crash[3], (unsigned)g_last_crash[4],
+                (unsigned)g_last_crash[5], (unsigned)g_last_crash[6]
+            );
+        }
+    }
+    return n;
+}
 
 let g_shell_q: rtos::rtos_queue_t;
 let g_shell_qbuf: u32[4];
@@ -212,6 +253,11 @@ fn garage_on_http(slot: i32, req: u8*, rlen: usize, hdr_end: usize, tx: u8*, tx_
         let html: char* = garage_web_html();
         let hlen: usize = garage_web_html_len();
         zen_httpd_send_response(slot, "200 OK", "text/html; charset=utf-8", (u8*)html, hlen);
+        return true;
+    }
+    if gh_starts_with(req, rlen, "GET /api/crash ") {
+        let clen: usize = crash_format_json((char*)tx, tx_cap);
+        zen_httpd_send_response(slot, "200 OK", "application/json", tx, clen);
         return true;
     }
     if gh_starts_with(req, rlen, "GET /api/door ") || gh_starts_with(req, rlen, "GET /api/door?") {
@@ -403,12 +449,31 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         bsp_uart_puts("usage: door sensor [off|gpio2 low|gpio2 high|sim closed|sim open]\n");
         return true;
     }
-    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|token <tok>|token clear]\n");
+    if bsp_streq(cmd, "door crash") {
+        crash_print_uart();
+        return true;
+    }
+    if bsp_streq(cmd, "door crash clear") {
+        g_has_crash = false;
+        let _rc: i32 = zen_kv_del("door.crash");
+        bsp_uart_puts("[crash] Cleared.\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|crash [clear]|token <tok>|token clear]\n");
     return true;
 }
 
 fn task_door(_arg: void*) {
     let _krc: i32 = zen_kv_init();
+
+    // Capture RTC crash/WDT breadcrumb from previous run & persist to ZenKV (safe before Wi-Fi starts)
+    if bsp_rtc_diag_take_prev(&g_last_crash[0]) {
+        g_has_crash = true;
+        let _crc: i32 = zen_kv_set("door.crash", (u8*)&g_last_crash[0], (u16)28);
+        crash_print_uart();
+    } else if zen_kv_get("door.crash", (u8*)&g_last_crash[0], (u16)28) == 28 {
+        g_has_crash = true;
+    }
 
     // Restore last stable door state and auth token from ZenKV
     let restored: u32 = GD_UNKNOWN;
@@ -476,17 +541,20 @@ fn task_door(_arg: void*) {
     while true {
         bsp_wdt_feed();
         let now: u32 = rtos::rtos_get_tick();
+        bsp_rtc_diag_mark((u32)1, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
         let net_up: bool = zen_net_is_up();
         if has_wifi && !net_up && bsp_wifi_get_state() <= 1 {
             if first_join || (now - last_join_try) >= 5000 {
                 first_join = false;
                 last_join_try = now;
+                bsp_rtc_diag_mark((u32)2, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
                 bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
                 let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
                 let _tprc: i32 = bsp_wifi_set_txpwr(60);
             }
         }
         if net_up && !was_net_up {
+            bsp_rtc_diag_mark((u32)3, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
             let _tprc: i32 = bsp_wifi_set_txpwr(60);
             zen_mdns_set_hostname("garage");
             let _mrc: i32 = zen_mdns_announce();
@@ -504,6 +572,7 @@ fn task_door(_arg: void*) {
         // Periodic mDNS re-announce (60 s) so garage.local stays fresh
         if net_up && (now - last_mdns_ms) >= 60000 {
             last_mdns_ms = now;
+            bsp_rtc_diag_mark((u32)4, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
             let _mrc: i32 = zen_mdns_announce();
         }
 
@@ -516,6 +585,7 @@ fn task_door(_arg: void*) {
                 let ttl: u8 = 0;
                 ping_seq = ping_seq + (u16)1;
                 bsp_wdt_feed();
+                bsp_rtc_diag_mark((u32)5, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
                 if zen_net_ping(gw, ping_seq, (u32)1000, &rtt, &ttl) {
                     ping_fails = 0;
                 } else {
@@ -529,6 +599,8 @@ fn task_door(_arg: void*) {
                 bsp_wdt_feed();
             }
         }
+
+        bsp_rtc_diag_mark((u32)6, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
 
         // Update onboard blue LED only when GPIO2 is not assigned to the hall sensor
         if g_sensor_mode == GD_SENSOR_OFF {
