@@ -46,7 +46,7 @@ ZENRTOS_SRCS := \
     $(ZB)/zen_mqtt_zc.c $(ZB)/zen_ws_zc.c $(ZB)/zen_mdns_zc.c $(ZB)/zen_httpd_zc.c \
     $(ZB)/zen_kv_zc.c $(ZB)/zen_fs_zc.c $(ZB)/zen_ota_zc.c $(ZB)/zen_tls_crypto_zc.c
 
-.PHONY: test firmware flash clean
+.PHONY: test firmware flash shell clean
 
 test:
 	@mkdir -p $(B)
@@ -84,6 +84,9 @@ $(B)/garage_door_esp8266.bin: $(B)/garage_door_esp8266.elf
 
 flash: $(B)/garage_door_esp8266.elf
 	python3 $(ZENRTOS)/scripts/esp8266_load.py $(PORT) $<
+
+shell:
+	python3 -m serial.tools.miniterm --dtr 0 --rts 0 --eol CR $(PORT) 115200
 
 clean:
 	rm -rf $(B)
