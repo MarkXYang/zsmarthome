@@ -164,12 +164,12 @@ fn garage_on_http(slot: i32, req: u8*, rlen: usize, hdr_end: usize, tx: u8*, tx_
         zen_httpd_send_response(slot, "200 OK", "text/html; charset=utf-8", (u8*)html, hlen);
         return true;
     }
-    if gh_starts_with(req, rlen, "GET /api/door ") {
+    if gh_starts_with(req, rlen, "GET /api/door ") || gh_starts_with(req, rlen, "GET /api/door?") {
         let jlen: usize = garage_on_status_json(tx, tx_cap);
         zen_httpd_send_response(slot, "200 OK", "application/json", tx, jlen);
         return true;
     }
-    if gh_starts_with(req, rlen, "POST /api/door ") {
+    if gh_starts_with(req, rlen, "POST /api/door ") || gh_starts_with(req, rlen, "POST /api/door?") {
         if !garage_auth_ok(req, rlen, &g_door_token[0]) {
             let msg: char* = "Unauthorized\n";
             zen_httpd_send_response(slot, "401 Unauthorized", "text/plain", (u8*)msg, (usize)13);
