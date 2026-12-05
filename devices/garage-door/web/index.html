@@ -9,13 +9,15 @@ small{display:block;color:#999}</style>
 <small id=m></small>
 <script>
 var T=localStorage.t||(localStorage.t=prompt('Token')||''),w;
-function u(j){s.textContent=j.state;s.className=j.state;src.textContent=j.source=='assumed'?'state assumed (no sensor)':'sensor';
- b.textContent=j.state=='closed'?'Open':j.state=='open'?'Close':'Toggle'}
+function u(j){if(!j||!j.state)return;s.textContent=j.state;s.className=j.state;src.textContent=j.source=='assumed'?'state assumed (no sensor)':'sensor';
+ b.textContent=j.state=='closed'?'Open':j.state=='open'?'Close':'Toggle';
+ if((j.state=='opening'||j.state=='closing')&&(!w||w.readyState!=1))setTimeout(p,1000)}
 function c(x){if(x=='toggle'&&b.textContent=='Close'&&!confirm('Close door?'))return;
  var cmd=b.textContent=='Open'?'open':b.textContent=='Close'?'close':x;
  if(w&&w.readyState==1){w.send(cmd);m.textContent='';return}
  fetch('/api/door?t='+encodeURIComponent(T)+'&c='+cmd,{method:'POST',headers:{Authorization:'Bearer '+T},body:JSON.stringify({cmd:cmd})})
- .then(r=>{m.textContent=r.ok?'':'error '+r.status;if(r.status==401){localStorage.removeItem('t');T=localStorage.t=prompt('Token')||''}})}
+ .then(r=>{m.textContent=r.ok?'':'error '+r.status;if(r.status==401){localStorage.removeItem('t');T=localStorage.t=prompt('Token')||''}return r.ok?r.json():null})
+ .then(u).catch(_=>m.textContent='offline')}
 function p(){if(w&&w.readyState==1)return;fetch('/api/door').then(r=>r.json()).then(u).catch(_=>m.textContent='offline')}
 function ws(){w=new WebSocket('ws://'+location.host+'/ws?t='+encodeURIComponent(T));
  w.onmessage=e=>u(JSON.parse(e.data));w.onclose=_=>setTimeout(ws,2000)}
