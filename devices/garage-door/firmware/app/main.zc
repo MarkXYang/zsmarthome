@@ -89,6 +89,7 @@ extern fn wifi_heap_free_bytes() -> u32;
 extern fn wifi_heap_oom_count() -> u32;
 extern fn bsp_rtc_diag_take_prev(out: u32*) -> bool;
 extern fn bsp_rtc_diag_mark(step: u32, tick: u32, heap_free: u32, oom_cnt: u32);
+extern fn bsp_wifi_init() -> i32;
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
 extern fn bsp_wifi_disconnect() -> i32;
 extern fn bsp_wifi_get_state() -> i32;
@@ -545,12 +546,19 @@ fn task_door(_arg: void*) {
         let net_up: bool = zen_net_is_up();
         if has_wifi && !net_up && bsp_wifi_get_state() <= 1 {
             if first_join || (now - last_join_try) >= 5000 {
+                if first_join {
+                    let _irc: i32 = bsp_wifi_init();
+                    let _tprc0: i32 = bsp_wifi_set_txpwr(60);
+                    bsp_wdt_feed();
+                    rtos::rtos_delay(300);
+                    bsp_wdt_feed();
+                }
                 first_join = false;
-                last_join_try = now;
-                bsp_rtc_diag_mark((u32)2, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
+                last_join_try = rtos::rtos_get_tick();
+                bsp_rtc_diag_mark((u32)2, last_join_try, wifi_heap_free_bytes(), wifi_heap_oom_count());
                 bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
-                let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
                 let _tprc: i32 = bsp_wifi_set_txpwr(60);
+                let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
             }
         }
         if net_up && !was_net_up {
