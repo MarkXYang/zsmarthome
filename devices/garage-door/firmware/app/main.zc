@@ -58,6 +58,8 @@ extern fn bsp_init_led();
 extern fn bsp_set_led(on: bool);
 extern fn bsp_gpio_out_init(pin: u32, level: bool);
 extern fn bsp_gpio_write(pin: u32, level: bool);
+extern fn bsp_wdt_enable();
+extern fn bsp_wdt_feed();
 extern fn bsp_shell_banner();
 extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
                          led_auto_blink: u32*, telemetry_log_on: u32*);
@@ -65,6 +67,7 @@ extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
 extern fn bsp_uart_putdec(val: u32);
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
+extern fn bsp_wifi_disconnect() -> i32;
 extern fn bsp_wifi_get_state() -> i32;
 extern fn bsp_wifi_set_txpwr(pwr: i32) -> i32;
 extern fn zen_kv_init() -> i32;
@@ -72,6 +75,8 @@ extern fn zen_kv_get(key: char*, out: u8*, cap: u16) -> i32;
 extern fn zen_kv_set(key: char*, val: u8*, len: u16) -> i32;
 extern fn zen_kv_del(key: char*) -> i32;
 extern fn zen_net_is_up() -> bool;
+extern fn zen_net_get_gateway() -> u32;
+extern fn zen_net_ping(dst_ip: u32, seq: u16, timeout_ms: u32, out_rtt_ms: u32*, out_ttl: u8*) -> bool;
 extern fn zen_mdns_set_hostname(name: char*);
 extern fn zen_mdns_announce() -> i32;
 extern fn zen_httpd_start(port: u16) -> i32;
@@ -348,14 +353,25 @@ fn task_door(_arg: void*) {
     }
 
     let net_started: bool = false;
+    let was_net_up: bool = false;
     let last_join_try: u32 = 0;
+    let last_mdns_ms: u32 = 0;
+    let last_ping_ms: u32 = 0;
+    let ping_seq: u16 = 0;
+    let ping_fails: u32 = 0;
     let first_join: bool = true;
     let led_last_st: u32 = 99;
     let led_st_since: u32 = 0;
     let led_last_on: bool = true;
+
+    // Enable hardware watchdog (~6.5 s) so any lockup auto-recovers cleanly
+    bsp_wdt_enable();
+
     while true {
+        bsp_wdt_feed();
         let now: u32 = rtos::rtos_get_tick();
-        if has_wifi && !zen_net_is_up() && bsp_wifi_get_state() <= 1 {
+        let net_up: bool = zen_net_is_up();
+        if has_wifi && !net_up && bsp_wifi_get_state() <= 1 {
             if first_join || (now - last_join_try) >= 5000 {
                 first_join = false;
                 last_join_try = now;
@@ -364,13 +380,48 @@ fn task_door(_arg: void*) {
                 let _tprc: i32 = bsp_wifi_set_txpwr(60);
             }
         }
-        if !net_started && zen_net_is_up() {
-            net_started = true;
+        if net_up && !was_net_up {
             let _tprc: i32 = bsp_wifi_set_txpwr(60);
             zen_mdns_set_hostname("garage");
             let _mrc: i32 = zen_mdns_announce();
-            let _hrc: i32 = zen_httpd_start((u16)80);
-            bsp_uart_puts("[door] HTTP+WS ready on port 80 (garage.local)\n");
+            last_mdns_ms = now;
+            last_ping_ms = now;
+            ping_fails = 0;
+            if !net_started {
+                net_started = true;
+                let _hrc: i32 = zen_httpd_start((u16)80);
+                bsp_uart_puts("[door] HTTP+WS ready on port 80 (garage.local)\n");
+            }
+        }
+        was_net_up = net_up;
+
+        // Periodic mDNS re-announce (60 s) so garage.local stays fresh
+        if net_up && (now - last_mdns_ms) >= 60000 {
+            last_mdns_ms = now;
+            let _mrc: i32 = zen_mdns_announce();
+        }
+
+        // Gateway keepalive ping (30 s); after 3 consecutive failures, force Wi-Fi reconnect
+        if net_up && (now - last_ping_ms) >= 30000 {
+            last_ping_ms = now;
+            let gw: u32 = zen_net_get_gateway();
+            if gw != 0 {
+                let rtt: u32 = 0;
+                let ttl: u8 = 0;
+                ping_seq = ping_seq + (u16)1;
+                bsp_wdt_feed();
+                if zen_net_ping(gw, ping_seq, (u32)1000, &rtt, &ttl) {
+                    ping_fails = 0;
+                } else {
+                    ping_fails = ping_fails + 1;
+                    if ping_fails >= 3 {
+                        ping_fails = 0;
+                        bsp_uart_puts("[door] Gateway unreachable, reconnecting Wi-Fi...\n");
+                        let _drc: i32 = bsp_wifi_disconnect();
+                    }
+                }
+                bsp_wdt_feed();
+            }
         }
 
         // Update onboard blue LED status pattern (0=power-on, 1=connecting, 2=connected, 3=failed)
