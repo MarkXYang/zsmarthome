@@ -61,6 +61,7 @@ extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
 extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
+extern fn bsp_wifi_get_state() -> i32;
 extern fn zen_kv_init() -> i32;
 extern fn zen_kv_get(key: char*, out: u8*, cap: u16) -> i32;
 extern fn zen_kv_set(key: char*, val: u8*, len: u16) -> i32;
@@ -291,18 +292,29 @@ fn task_door(_arg: void*) {
     // Auto-join Wi-Fi if credentials were saved via `wifi save <ssid> <pass>`
     let ssid: char[34];
     let pass: char[66];
+    let has_wifi: bool = false;
     let sn: i32 = zen_kv_get("wifi_ssid", (u8*)&ssid[0], (u16)32);
     if sn > 0 {
         ssid[sn] = '\0';
         let pn: i32 = zen_kv_get("wifi_pass", (u8*)&pass[0], (u16)64);
         if pn < 0 { pn = 0; }
         pass[pn] = '\0';
-        bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
-        let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
+        has_wifi = true;
     }
 
     let net_started: bool = false;
+    let last_join_try: u32 = 0;
+    let first_join: bool = true;
     while true {
+        let now: u32 = rtos::rtos_get_tick();
+        if has_wifi && !zen_net_is_up() && bsp_wifi_get_state() <= 1 {
+            if first_join || (now - last_join_try) >= 5000 {
+                first_join = false;
+                last_join_try = now;
+                bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
+                let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
+            }
+        }
         if !net_started && zen_net_is_up() {
             net_started = true;
             zen_mdns_set_hostname("garage");
@@ -312,7 +324,7 @@ fn task_door(_arg: void*) {
         }
 
         rtos::rtos_mutex_lock(&g_door_mutex, 500);
-        door_tick(&g_door, rtos::rtos_get_tick());
+        door_tick(&g_door, now);
         let cur: u32 = g_door.state;
         rtos::rtos_mutex_unlock(&g_door_mutex);
 
