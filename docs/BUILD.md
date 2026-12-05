@@ -1,6 +1,13 @@
 # Build
-- Host tests of the door core: `make -C devices/garage-door/firmware test`
-- Device image (planned, M1b): uses a zen-rtos checkout (`ZENRTOS_DIR`, default `../zen-rtos`) with `make esp8266-wifi`; door glue code needs GPIO + httpd route hooks in zen-rtos (see DESIGN.md §1 gaps).
+- Host tests (door core + HTTP auth/parser, Zen-C): `make -C devices/garage-door/firmware test`
+- Device firmware (ESP8266 ESP-01S, Zen-C on zen-rtos):
+  1. Ensure `zen-rtos` (`feature/garage-door` branch) is built once: `make -C ../zen-rtos esp8266-wifi`
+  2. Build garage door firmware: `make -C devices/garage-door/firmware firmware`
+  3. Flash to ESP-01S: `make -C devices/garage-door/firmware flash PORT=/dev/ttyUSB0`
+- First-time provisioning over serial shell (`zensh>` at 115200):
+  - `wifi save <ssid> <pass>` then `wifi join` (auto-joins on future boots)
+  - `door token <secret>` (optional bearer token for `POST /api/door` and `/ws?t=<secret>`)
+  - `door status` / `door toggle` / `door set open|closed|unknown`
 
 ## M0 bring-up notes
 - zen-rtos branch `feature/garage-door` adds `bsp_gpio_*` and shell `gpio <0|2> out0|out1|in`.

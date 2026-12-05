@@ -1,0 +1,48 @@
+// Host tests for app/garage_http.zc (written in Zen-C).
+extern fn exit(code: i32);
+
+extern fn garage_auth_ok(req: u8*, rlen: usize, token: char*) -> bool;
+extern fn garage_parse_cmd(body: u8*, blen: usize) -> i32;
+
+fn check(c: bool, line: i32) {
+    if !c {
+        println "test_garage_http.zc assertion failed at line {line}";
+        exit(1);
+    }
+}
+
+fn slen(s: char*) -> usize {
+    let n: usize = 0;
+    while s[n] != '\0' { n = n + 1; }
+    return n;
+}
+
+fn main() -> i32 {
+    // Empty token disables auth
+    let r0: char* = "POST /api/door HTTP/1.1\r\n\r\n";
+    check(garage_auth_ok((u8*)r0, slen(r0), ""), 1);
+
+    // Bearer header auth
+    let r1: char* = "POST /api/door HTTP/1.1\r\nAuthorization: Bearer secret123\r\n\r\n";
+    check(garage_auth_ok((u8*)r1, slen(r1), "secret123"), 2);
+    check(!garage_auth_ok((u8*)r1, slen(r1), "secret124"), 3);
+    check(!garage_auth_ok((u8*)r0, slen(r0), "secret123"), 4);
+
+    // Case-insensitive header & ?t= query param
+    let r2: char* = "GET /ws?t=my-tok HTTP/1.1\r\nHost: garage.local\r\n\r\n";
+    check(garage_auth_ok((u8*)r2, slen(r2), "my-tok"), 5);
+    check(!garage_auth_ok((u8*)r2, slen(r2), "my-to"), 6);
+
+    // Command parsing
+    let c1: char* = "toggle";
+    let c2: char* = "open";
+    let c3: char* = "close";
+    let c4: char* = "noop";
+    check(garage_parse_cmd((u8*)c1, slen(c1)) == 2, 7);
+    check(garage_parse_cmd((u8*)c2, slen(c2)) == 0, 8);
+    check(garage_parse_cmd((u8*)c3, slen(c3)) == 1, 9);
+    check(garage_parse_cmd((u8*)c4, slen(c4)) == -1, 10);
+
+    println "garage_http (Zen-C): all tests passed";
+    return 0;
+}

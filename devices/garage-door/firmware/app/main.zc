@@ -1,0 +1,360 @@
+// Garage Door Opener Firmware (ESP8266 ESP-01S, Zen-C on ZenRTOS)
+// Relay on GPIO0 (active-HIGH, 400 ms pulse); COM+NO across wall button.
+// Web UI (/), REST (/api/door), WebSocket (/ws), mDNS (garage.local), OTA (/api/ota).
+
+import "rtos.h" as rtos;
+
+// Door core (core/door.zc)
+def GD_UNKNOWN: u32 = 0;
+def GD_CLOSED: u32  = 1;
+def GD_OPEN: u32    = 2;
+def GD_OPENING: u32 = 3;
+def GD_CLOSING: u32 = 4;
+def GD_FAULT: u32   = 5;
+
+def GD_CMD_OPEN: u32   = 0;
+def GD_CMD_CLOSE: u32  = 1;
+def GD_CMD_TOGGLE: u32 = 2;
+
+def GD_OK: i32       = 0;
+def GD_ERR_BUSY: i32 = -1;
+def GD_ERR_RATE: i32 = -2;
+def GD_ERR_NOOP: i32 = -3;
+
+struct Door {
+    state: u32;
+    sensor_source: bool;
+    pulse_active: bool;
+    have_pulse: bool;
+    sensor_present: bool;
+    sensor_closed: bool;
+    pulse_start: u32;
+    last_pulse_end: u32;
+    travel_start: u32;
+    pulse_ms: u32;
+    min_gap_ms: u32;
+    travel_ms: u32;
+}
+
+extern fn door_init(d: Door*, restored: u32);
+extern fn door_command(d: Door*, cmd: u32, now: u32) -> i32;
+extern fn door_tick(d: Door*, now: u32);
+extern fn door_set_state(d: Door*, s: u32);
+extern fn door_status_json(d: Door*, buf: char*, cap: u32) -> u32;
+
+// HTTP / auth helpers (app/garage_http.zc) and embedded HTML (build/web_ui.c)
+extern fn garage_auth_ok(req: u8*, rlen: usize, token: char*) -> bool;
+extern fn garage_parse_cmd(body: u8*, blen: usize) -> i32;
+extern fn gh_starts_with(buf: u8*, len: usize, prefix: char*) -> bool;
+extern fn garage_web_html() -> char*;
+extern fn garage_web_html_len() -> usize;
+
+// ZenRTOS BSP, Storage, Net, HTTPd & mDNS
+extern fn bsp_get_cpu_freq_hz() -> u32;
+extern fn bsp_init_uart(cpu_freq_hz: u32, baud: u32);
+extern fn bsp_uart_puts(s: char*);
+extern fn bsp_gpio_out_init(pin: u32, level: bool);
+extern fn bsp_gpio_write(pin: u32, level: bool);
+extern fn bsp_shell_banner();
+extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
+                         led_auto_blink: u32*, telemetry_log_on: u32*);
+extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
+extern fn bsp_streq(a: char*, b: char*) -> bool;
+extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
+extern fn zen_kv_init() -> i32;
+extern fn zen_kv_get(key: char*, out: u8*, cap: u16) -> i32;
+extern fn zen_kv_set(key: char*, val: u8*, len: u16) -> i32;
+extern fn zen_kv_del(key: char*) -> i32;
+extern fn zen_net_is_up() -> bool;
+extern fn zen_mdns_set_hostname(name: char*);
+extern fn zen_mdns_announce() -> i32;
+extern fn zen_httpd_start(port: u16) -> i32;
+extern fn zen_httpd_send_response(slot: i32, status: char*, ctype: char*, body: u8*, blen: usize);
+extern fn zen_httpd_ws_notify();
+
+raw {
+extern uint32_t  app_shell_stack_words(void);
+extern uint32_t *app_shell_stack_ptr(void);
+#if defined(RTOS_ARCH_XTENSA_LX106)
+#define GARAGE_APP_SHELL_WORDS 640U
+#else
+#define GARAGE_APP_SHELL_WORDS 1024U
+#endif
+static uint32_t s_garage_shell_stack[GARAGE_APP_SHELL_WORDS];
+uint32_t  app_shell_stack_words(void) { return GARAGE_APP_SHELL_WORDS; }
+uint32_t *app_shell_stack_ptr(void)   { return s_garage_shell_stack; }
+
+typedef bool (*zen_httpd_http_hook_t)(int32_t slot, uint8_t *req, size_t rlen,
+                                      size_t hdr_end, uint8_t *tx, size_t tx_cap);
+typedef bool (*zen_httpd_ws_cmd_hook_t)(uint8_t *payload, size_t plen);
+typedef size_t (*zen_httpd_status_hook_t)(uint8_t *buf, size_t cap);
+extern void zen_httpd_set_app_hooks(zen_httpd_http_hook_t on_http,
+                                    zen_httpd_ws_cmd_hook_t on_ws_cmd,
+                                    zen_httpd_status_hook_t on_status);
+
+typedef bool (*bsp_shell_app_cb_t)(const char *cmd);
+extern void bsp_register_shell_cmd(bsp_shell_app_cb_t cb);
+}
+
+extern fn app_shell_stack_words() -> u32;
+extern fn app_shell_stack_ptr() -> u32*;
+
+def RELAY_PIN: u32 = 0;
+
+let g_door: Door;
+let g_door_mutex: rtos::rtos_mutex_t;
+let g_door_token: char[36];
+let g_door_ready: bool = false;
+
+let g_shell_q: rtos::rtos_queue_t;
+let g_shell_qbuf: u32[4];
+let g_led_auto_blink: u32 = 0;
+let g_telemetry_log_on: u32 = 0;
+let g_stack_door: u32[640];
+
+// Called by core/door.zc when relay state changes. Active-HIGH on ESP-01S relay board.
+@used
+fn door_hw_relay(on: bool) {
+    bsp_gpio_write(RELAY_PIN, on);
+}
+
+fn door_save_state(st: u32) {
+    let b: u8[1];
+    b[0] = (u8)st;
+    let _rc: i32 = zen_kv_set("door.state", &b[0], (u16)1);
+}
+
+fn door_exec_cmd(cmd: u32) -> i32 {
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+    let rc: i32 = door_command(&g_door, cmd, rtos::rtos_get_tick());
+    rtos::rtos_mutex_unlock(&g_door_mutex);
+    if rc == GD_OK {
+        zen_httpd_ws_notify();
+    }
+    return rc;
+}
+
+@used
+fn garage_on_status_json(buf: u8*, cap: usize) -> usize {
+    if !g_door_ready { return 0; }
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+    let n: u32 = door_status_json(&g_door, (char*)buf, (u32)cap);
+    rtos::rtos_mutex_unlock(&g_door_mutex);
+    return (usize)n;
+}
+
+@used
+fn garage_on_ws_cmd(payload: u8*, plen: usize) -> bool {
+    let cmd: i32 = garage_parse_cmd(payload, plen);
+    if cmd >= 0 {
+        let _rc: i32 = door_exec_cmd((u32)cmd);
+        return true;
+    }
+    if gh_starts_with(payload, plen, "status") {
+        return true;
+    }
+    return false;
+}
+
+@used
+fn garage_on_http(slot: i32, req: u8*, rlen: usize, hdr_end: usize, tx: u8*, tx_cap: usize) -> bool {
+    if gh_starts_with(req, rlen, "GET / ") || gh_starts_with(req, rlen, "GET /index.html ") {
+        let html: char* = garage_web_html();
+        let hlen: usize = garage_web_html_len();
+        zen_httpd_send_response(slot, "200 OK", "text/html; charset=utf-8", (u8*)html, hlen);
+        return true;
+    }
+    if gh_starts_with(req, rlen, "GET /api/door ") {
+        let jlen: usize = garage_on_status_json(tx, tx_cap);
+        zen_httpd_send_response(slot, "200 OK", "application/json", tx, jlen);
+        return true;
+    }
+    if gh_starts_with(req, rlen, "POST /api/door ") {
+        if !garage_auth_ok(req, rlen, &g_door_token[0]) {
+            let msg: char* = "Unauthorized\n";
+            zen_httpd_send_response(slot, "401 Unauthorized", "text/plain", (u8*)msg, (usize)13);
+            return true;
+        }
+        let body_len: usize = 0;
+        if rlen > hdr_end { body_len = rlen - hdr_end; }
+        let cmd: i32 = garage_parse_cmd(&req[hdr_end], body_len);
+        if cmd < 0 {
+            let msg: char* = "Bad Request\n";
+            zen_httpd_send_response(slot, "400 Bad Request", "text/plain", (u8*)msg, (usize)12);
+            return true;
+        }
+        let rc: i32 = door_exec_cmd((u32)cmd);
+        let jlen: usize = garage_on_status_json(tx, tx_cap);
+        if rc == GD_OK {
+            zen_httpd_send_response(slot, "202 Accepted", "application/json", tx, jlen);
+        } else if rc == GD_ERR_BUSY {
+            zen_httpd_send_response(slot, "409 Conflict", "application/json", tx, jlen);
+        } else if rc == GD_ERR_RATE {
+            zen_httpd_send_response(slot, "429 Too Many Requests", "application/json", tx, jlen);
+        } else {
+            zen_httpd_send_response(slot, "200 OK", "application/json", tx, jlen);
+        }
+        return true;
+    }
+    if gh_starts_with(req, rlen, "GET /ws ") || gh_starts_with(req, rlen, "GET /ws?") {
+        if !garage_auth_ok(req, rlen, &g_door_token[0]) {
+            let msg: char* = "Unauthorized\n";
+            zen_httpd_send_response(slot, "401 Unauthorized", "text/plain", (u8*)msg, (usize)13);
+            return true;
+        }
+        return false; // Let ZenHTTPD handle the WebSocket upgrade
+    }
+    return false;
+}
+
+@used
+fn garage_shell_cmd(cmd: char*) -> bool {
+    if !bsp_starts_with(cmd, "door") || (cmd[4] != '\0' && cmd[4] != ' ') {
+        return false;
+    }
+    if bsp_streq(cmd, "door") || bsp_streq(cmd, "door status") {
+        let buf: char[64];
+        let n: usize = garage_on_status_json((u8*)&buf[0], 64);
+        buf[n] = '\0';
+        bsp_uart_puts(&buf[0]);
+        bsp_uart_puts("\n");
+        return true;
+    }
+    if bsp_streq(cmd, "door open") || bsp_streq(cmd, "door close") || bsp_streq(cmd, "door toggle") {
+        let c: u32 = GD_CMD_TOGGLE;
+        if bsp_streq(cmd, "door open") { c = GD_CMD_OPEN; }
+        else if bsp_streq(cmd, "door close") { c = GD_CMD_CLOSE; }
+        let rc: i32 = door_exec_cmd(c);
+        if rc == GD_OK { bsp_uart_puts("[door] Pulse started.\n"); }
+        else if rc == GD_ERR_BUSY { bsp_uart_puts("[door] Busy (pulse active).\n"); }
+        else if rc == GD_ERR_RATE { bsp_uart_puts("[door] Rate limited.\n"); }
+        else { bsp_uart_puts("[door] Already in target state.\n"); }
+        return true;
+    }
+    if bsp_starts_with(cmd, "door set ") {
+        let arg: char* = &cmd[9];
+        let st: u32 = GD_UNKNOWN;
+        if bsp_streq(arg, "open") { st = GD_OPEN; }
+        else if bsp_streq(arg, "closed") { st = GD_CLOSED; }
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        door_set_state(&g_door, st);
+        rtos::rtos_mutex_unlock(&g_door_mutex);
+        if st == GD_OPEN || st == GD_CLOSED { door_save_state(st); }
+        zen_httpd_ws_notify();
+        bsp_uart_puts("[door] State set.\n");
+        return true;
+    }
+    if bsp_streq(cmd, "door token clear") {
+        g_door_token[0] = '\0';
+        let _rc: i32 = zen_kv_del("door.token");
+        bsp_uart_puts("[door] Auth token cleared.\n");
+        return true;
+    }
+    if bsp_starts_with(cmd, "door token ") {
+        let tok: char* = &cmd[11];
+        let i: u32 = 0;
+        while tok[i] != '\0' && tok[i] != ' ' && i < 31 {
+            g_door_token[i] = tok[i];
+            i = i + 1;
+        }
+        g_door_token[i] = '\0';
+        let _rc: i32 = zen_kv_set("door.token", (u8*)&g_door_token[0], (u16)i);
+        bsp_uart_puts("[door] Auth token saved.\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|token <tok>|token clear]\n");
+    return true;
+}
+
+fn task_door(_arg: void*) {
+    let _krc: i32 = zen_kv_init();
+
+    // Restore last stable door state and auth token from ZenKV
+    let restored: u32 = GD_UNKNOWN;
+    let sb: u8[2];
+    if zen_kv_get("door.state", &sb[0], (u16)2) == 1 {
+        restored = (u32)sb[0];
+    }
+    let tlen: i32 = zen_kv_get("door.token", (u8*)&g_door_token[0], (u16)32);
+    if tlen > 0 && tlen <= 32 {
+        g_door_token[tlen] = '\0';
+    } else {
+        g_door_token[0] = '\0';
+    }
+
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+    door_init(&g_door, restored);
+    let last_state: u32 = g_door.state;
+    g_door_ready = true;
+    rtos::rtos_mutex_unlock(&g_door_mutex);
+
+    // Auto-join Wi-Fi if credentials were saved via `wifi save <ssid> <pass>`
+    let ssid: char[34];
+    let pass: char[66];
+    let sn: i32 = zen_kv_get("wifi_ssid", (u8*)&ssid[0], (u16)32);
+    if sn > 0 {
+        ssid[sn] = '\0';
+        let pn: i32 = zen_kv_get("wifi_pass", (u8*)&pass[0], (u16)64);
+        if pn < 0 { pn = 0; }
+        pass[pn] = '\0';
+        bsp_uart_puts("[door] Auto-joining Wi-Fi...\n");
+        let _wrc: i32 = bsp_wifi_connect(&ssid[0], &pass[0]);
+    }
+
+    let net_started: bool = false;
+    while true {
+        if !net_started && zen_net_is_up() {
+            net_started = true;
+            zen_mdns_set_hostname("garage");
+            let _mrc: i32 = zen_mdns_announce();
+            let _hrc: i32 = zen_httpd_start((u16)80);
+            bsp_uart_puts("[door] HTTP+WS ready on port 80 (garage.local)\n");
+        }
+
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        door_tick(&g_door, rtos::rtos_get_tick());
+        let cur: u32 = g_door.state;
+        rtos::rtos_mutex_unlock(&g_door_mutex);
+
+        if cur != last_state {
+            last_state = cur;
+            zen_httpd_ws_notify();
+            if cur == GD_CLOSED || cur == GD_OPEN {
+                door_save_state(cur);
+            }
+        }
+        rtos::rtos_delay(25);
+    }
+}
+
+fn task_shell(_arg: void*) {
+    bsp_shell_banner();
+    while true {
+        bsp_shell_poll(&g_shell_q, (u32)0, &g_led_auto_blink, &g_telemetry_log_on);
+        rtos::rtos_delay(10);
+    }
+}
+
+fn main() -> int {
+    // Force relay GPIO0 LOW as early as possible on boot
+    bsp_gpio_out_init(RELAY_PIN, false);
+
+    let cpu_hz: u32 = bsp_get_cpu_freq_hz();
+    bsp_init_uart(cpu_hz, 115200);
+    bsp_uart_puts("\n[zsmarthome] Garage Door Opener (Zen-C / ZenRTOS)\n");
+
+    rtos::rtos_init();
+    rtos::rtos_mutex_init(&g_door_mutex);
+    rtos::rtos_queue_init(&g_shell_q, &g_shell_qbuf[0], (u32)4);
+
+    raw {
+        zen_httpd_set_app_hooks(garage_on_http, garage_on_ws_cmd, garage_on_status_json);
+        bsp_register_shell_cmd(garage_shell_cmd);
+    }
+
+    rtos::rtos_task_create(task_door, NULL, (u8)5, &g_stack_door[0], (u32)640, "Door");
+    rtos::rtos_task_create(task_shell, NULL, (u8)6, app_shell_stack_ptr(), app_shell_stack_words(), "Shell");
+
+    rtos::rtos_start(cpu_hz, 1000);
+    return 0;
+}

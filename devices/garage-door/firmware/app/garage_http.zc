@@ -1,0 +1,105 @@
+// Pure Zen-C HTTP auth, request routing helpers, and JSON command parser.
+// Hardware/RTOS independent so it is host-testable alongside core/door.zc.
+
+def GH_CMD_OPEN: u32   = 0;
+def GH_CMD_CLOSE: u32  = 1;
+def GH_CMD_TOGGLE: u32 = 2;
+
+fn gh_tolower(c: u8) -> u8 {
+    if c >= (u8)'A' && c <= (u8)'Z' { return c + (u8)32; }
+    return c;
+}
+
+fn gh_strlen(s: char*) -> usize {
+    let n: usize = 0;
+    while s[n] != '\0' { n = n + 1; }
+    return n;
+}
+
+fn gh_starts_with(buf: u8*, len: usize, prefix: char*) -> bool {
+    let i: usize = 0;
+    while prefix[i] != '\0' {
+        if i >= len || buf[i] != (u8)prefix[i] { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn gh_ci_match(buf: u8*, len: usize, pos: usize, needle: char*) -> bool {
+    let i: usize = 0;
+    while needle[i] != '\0' {
+        if pos + i >= len { return false; }
+        if gh_tolower(buf[pos + i]) != gh_tolower((u8)needle[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn gh_const_eq(buf: u8*, len: usize, tok: char*) -> bool {
+    let tlen: usize = gh_strlen(tok);
+    if len != tlen { return false; }
+    let diff: u8 = 0;
+    let i: usize = 0;
+    while i < tlen {
+        diff = diff | (buf[i] ^ (u8)tok[i]);
+        i = i + 1;
+    }
+    return diff == (u8)0;
+}
+
+// Checks whether an HTTP request carries `Authorization: Bearer <token>` or `?t=<token>`.
+// If token is empty (""), auth is disabled and returns true.
+fn garage_auth_ok(req: u8*, rlen: usize, token: char*) -> bool {
+    if token[0] == '\0' { return true; }
+    let tlen: usize = gh_strlen(token);
+
+    // 1. Check query string `?t=<token>` on the request line (up to first '\r' or '\n')
+    let i: usize = 0;
+    while i < rlen && req[i] != (u8)'\r' && req[i] != (u8)'\n' {
+        if i + 3 < rlen && (req[i] == (u8)'?' || req[i] == (u8)'&') &&
+           req[i + 1] == (u8)'t' && req[i + 2] == (u8)'=' {
+            let v: usize = i + 3;
+            let e: usize = v;
+            while e < rlen && req[e] != (u8)'&' && req[e] != (u8)' ' && req[e] != (u8)'\r' {
+                e = e + 1;
+            }
+            if gh_const_eq(&req[v], e - v, token) { return true; }
+        }
+        i = i + 1;
+    }
+
+    // 2. Check `Authorization: Bearer <token>` header
+    i = 0;
+    while i < rlen {
+        if i == 0 || req[i - 1] == (u8)'\n' {
+            if gh_ci_match(req, rlen, i, "authorization:") {
+                let v: usize = i + 14;
+                while v < rlen && req[v] == (u8)' ' { v = v + 1; }
+                if gh_ci_match(req, rlen, v, "bearer ") {
+                    v = v + 7;
+                    while v < rlen && req[v] == (u8)' ' { v = v + 1; }
+                    let e: usize = v;
+                    while e < rlen && req[e] != (u8)'\r' && req[e] != (u8)'\n' && req[e] != (u8)' ' {
+                        e = e + 1;
+                    }
+                    if (e - v) == tlen && gh_const_eq(&req[v], e - v, token) { return true; }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Finds `"open"`, `"close"`, or `"toggle"` in a JSON body or plain text command.
+// Returns DOOR_CMD_* (0..2) or -1 if no valid command was found.
+fn garage_parse_cmd(body: u8*, blen: usize) -> i32 {
+    let i: usize = 0;
+    while i < blen {
+        if gh_starts_with(&body[i], blen - i, "toggle") { return (i32)GH_CMD_TOGGLE; }
+        if gh_starts_with(&body[i], blen - i, "close")  { return (i32)GH_CMD_CLOSE; }
+        if gh_starts_with(&body[i], blen - i, "open")   { return (i32)GH_CMD_OPEN; }
+        i = i + 1;
+    }
+    return -1;
+}
