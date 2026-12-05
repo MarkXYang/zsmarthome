@@ -1,0 +1,9 @@
+Create a smarthome system. The major programming language is zen-c, goose, c, c++ and so on. The rtos is zen-rtos based,please refer to project zen-rtos. The MCUs are ESP8266, ESP32, STM32 and so on.
+The first one is a garage door opener. Please see the sub requirement below
+1. MCU: ESP8266 ESP-01s which is a ESP8266 MCU + Relay
+2. RTOS: zen-rtos
+3. One web UI to provide door control as first version. Add android and ios version for the next version
+4. Function will have open/close button, display the status of open/close. Next stage add hall sensor to detect the status of close/open
+5. Please investigate which technology is better, like websocket, mqtt, zigbee and so on
+6. Investigate which kind of SW framework is good for this purpose
+7. Create an outline/design/plan first

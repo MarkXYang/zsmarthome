@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Garage</title>
+<style>body{font:16px sans-serif;text-align:center;background:#111;color:#eee;margin:0;padding:2em}
+#s{font-size:2em;margin:.5em;padding:.3em;border-radius:.4em;background:#333}
+.closed{background:#2a6!important}.open{background:#c52!important}.opening,.closing{background:#cb2!important;color:#000}
+.fault,.unknown{background:#a25!important}button{font-size:1.6em;padding:.8em 1.6em;border:0;border-radius:.5em;margin:.3em}
+small{display:block;color:#999}</style>
+<div id=s>…</div><small id=src></small>
+<button onclick="c('toggle')" id=b>Toggle</button>
+<small id=m></small>
+<script>
+var T=localStorage.t||(localStorage.t=prompt('Token')||''),w;
+function u(j){s.textContent=j.state;s.className=j.state;src.textContent=j.source=='assumed'?'state assumed (no sensor)':'sensor';
+ b.textContent=j.state=='closed'?'Open':j.state=='open'?'Close':'Toggle'}
+function c(x){if(x=='toggle'&&b.textContent=='Close'&&!confirm('Close door?'))return;
+ fetch('/api/door',{method:'POST',headers:{Authorization:'Bearer '+T},body:JSON.stringify({cmd:b.textContent=='Open'?'open':b.textContent=='Close'?'close':x})})
+ .then(r=>{m.textContent=r.ok?'':'error '+r.status;if(r.status==401){localStorage.removeItem('t')}})}
+function p(){fetch('/api/door').then(r=>r.json()).then(u).catch(_=>m.textContent='offline')}
+function ws(){w=new WebSocket('ws://'+location.host+'/ws?t='+encodeURIComponent(T));
+ w.onmessage=e=>u(JSON.parse(e.data));w.onclose=_=>setTimeout(ws,2000)}
+p();setInterval(p,10000);ws()
+</script>
