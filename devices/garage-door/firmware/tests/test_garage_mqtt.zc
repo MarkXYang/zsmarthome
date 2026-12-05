@@ -1,10 +1,19 @@
 // Host tests for app/garage_mqtt.zc (written in Zen-C).
 extern fn exit(code: i32);
 extern fn strstr(h: char*, n: char*) -> char*;
+extern fn strcmp(a: char*, b: char*) -> i32;
 
+extern fn garage_name_from_mac(mac: u8*, out: char*, cap: usize);
+extern fn garage_name_sanitize(src: char*, out: char*, cap: usize) -> u32;
+extern fn garage_mqtt_set_device(name: char*);
+extern fn garage_mqtt_topic_state() -> char*;
+extern fn garage_mqtt_topic_set() -> char*;
+extern fn garage_mqtt_topic_avail() -> char*;
+extern fn garage_mqtt_topic_ha_cfg() -> char*;
+extern fn garage_mqtt_client_id() -> char*;
 extern fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32;
 extern fn garage_mqtt_state_str(st: u32) -> char*;
-extern fn garage_mqtt_ha_discovery_json() -> char*;
+extern fn garage_mqtt_ha_discovery_json(buf: char*, cap: usize) -> u16;
 
 fn check(c: bool, line: i32) {
     if !c {
@@ -20,24 +29,50 @@ fn slen(s: char*) -> usize {
 }
 
 fn main() -> i32 {
+    // 1. MAC-based unique default name
+    let mac: u8[6];
+    mac[0] = 0x5C; mac[1] = 0xCF; mac[2] = 0x7F;
+    mac[3] = 0x12; mac[4] = 0xA1; mac[5] = 0x0F;
+    let mname: char[24];
+    garage_name_from_mac(&mac[0], &mname[0], (usize)24);
+    check(strcmp(&mname[0], "garage-a10f") == 0, 1);
+
+    // 2. Name sanitization
+    let sname: char[24];
+    check(garage_name_sanitize("Garage_2!!", &sname[0], (usize)24) == 8, 2);
+    check(strcmp(&sname[0], "garage-2") == 0, 3);
+    check(garage_name_sanitize("---bad---", &sname[0], (usize)24) == 3, 4);
+    check(strcmp(&sname[0], "bad") == 0, 5);
+    check(garage_name_sanitize("!!!", &sname[0], (usize)24) == 0, 6);
+
+    // 3. Command parsing
     let p1: char* = "open";
     let p2: char* = "CLOSE\r\n";
     let p3: char* = "  STOP ";
     let p4: char* = "toggle";
     let p5: char* = "invalid";
-    check(garage_mqtt_parse_cmd((u8*)p1, slen(p1)) == 0, 1);
-    check(garage_mqtt_parse_cmd((u8*)p2, slen(p2)) == 1, 2);
-    check(garage_mqtt_parse_cmd((u8*)p3, slen(p3)) == 2, 3);
-    check(garage_mqtt_parse_cmd((u8*)p4, slen(p4)) == 2, 4);
-    check(garage_mqtt_parse_cmd((u8*)p5, slen(p5)) == -1, 5);
+    check(garage_mqtt_parse_cmd((u8*)p1, slen(p1)) == 0, 7);
+    check(garage_mqtt_parse_cmd((u8*)p2, slen(p2)) == 1, 8);
+    check(garage_mqtt_parse_cmd((u8*)p3, slen(p3)) == 2, 9);
+    check(garage_mqtt_parse_cmd((u8*)p4, slen(p4)) == 2, 10);
+    check(garage_mqtt_parse_cmd((u8*)p5, slen(p5)) == -1, 11);
 
-    check(strstr(garage_mqtt_state_str(1), "closed") != 0, 6);
-    check(strstr(garage_mqtt_state_str(5), "fault") != 0, 7);
+    // 4. State strings
+    check(strstr(garage_mqtt_state_str(1), "closed") != 0, 12);
+    check(strstr(garage_mqtt_state_str(5), "fault") != 0, 13);
 
-    let cfg: char* = garage_mqtt_ha_discovery_json();
-    let clen: usize = slen(cfg);
-    check(clen > 100 && clen < 500, 8);
-    check(strstr(cfg, "zsh_garage_door") != 0 && strstr(cfg, "garage") != 0, 9);
+    // 5. Dynamic device topics & HA discovery JSON
+    garage_mqtt_set_device(&mname[0]);
+    check(strcmp(garage_mqtt_topic_state(), "zsh/home/garage-a10f/door/state") == 0, 14);
+    check(strcmp(garage_mqtt_topic_set(), "zsh/home/garage-a10f/door/set") == 0, 15);
+    check(strcmp(garage_mqtt_topic_avail(), "zsh/home/garage-a10f/door/availability") == 0, 16);
+    check(strcmp(garage_mqtt_topic_ha_cfg(), "homeassistant/cover/zsh_garage-a10f/config") == 0, 17);
+    check(strcmp(garage_mqtt_client_id(), "zsh-garage-a10f") == 0, 18);
+
+    let cfg: char[440];
+    let clen: u16 = garage_mqtt_ha_discovery_json(&cfg[0], (usize)440);
+    check(clen > 100 && clen < 440, 19);
+    check(strstr(&cfg[0], "zsh_garage-a10f") != 0 && strstr(&cfg[0], "Garage (garage-a10f)") != 0, 20);
 
     println "garage_mqtt (Zen-C): all tests passed (HA cfg={clen} B)";
     return 0;

@@ -65,13 +65,17 @@ extern fn gh_starts_with(buf: u8*, len: usize, prefix: char*) -> bool;
 extern fn garage_web_html() -> char*;
 extern fn garage_web_html_len() -> usize;
 extern fn led_pattern_on(st: u32, elapsed_ms: u32) -> bool;
+extern fn garage_name_from_mac(mac: u8*, out: char*, cap: usize);
+extern fn garage_name_sanitize(src: char*, out: char*, cap: usize) -> u32;
+extern fn garage_mqtt_set_device(name: char*);
 extern fn garage_mqtt_topic_state() -> char*;
 extern fn garage_mqtt_topic_set() -> char*;
 extern fn garage_mqtt_topic_avail() -> char*;
 extern fn garage_mqtt_topic_ha_cfg() -> char*;
+extern fn garage_mqtt_client_id() -> char*;
 extern fn garage_mqtt_state_str(st: u32) -> char*;
 extern fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32;
-extern fn garage_mqtt_ha_discovery_json() -> char*;
+extern fn garage_mqtt_ha_discovery_json(buf: char*, cap: usize) -> u16;
 
 // ZenRTOS BSP, Storage, Net, HTTPd & mDNS
 extern fn bsp_get_cpu_freq_hz() -> u32;
@@ -102,6 +106,7 @@ extern fn bsp_wifi_init() -> i32;
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
 extern fn bsp_wifi_disconnect() -> i32;
 extern fn bsp_wifi_get_state() -> i32;
+extern fn bsp_wifi_get_mac(out_mac: u8*);
 extern fn bsp_wifi_set_txpwr(pwr: i32) -> i32;
 extern fn zen_kv_init() -> i32;
 extern fn zen_kv_get(key: char*, out: u8*, cap: u16) -> i32;
@@ -161,6 +166,7 @@ def SENSOR_PIN: u32 = 2;
 let g_door: Door;
 let g_door_mutex: rtos::rtos_mutex_t;
 let g_door_token: char[36];
+let g_door_name: char[24];
 let g_door_ready: bool = false;
 let g_sensor_mode: u32 = 0;
 let g_sensor_db: Debouncer;
@@ -182,6 +188,20 @@ fn garage_mqtt_publish_state(st: u32) {
     if !zen_mqtt_is_connected() { return; }
     let s: char* = garage_mqtt_state_str(st);
     let _rc: i32 = zen_mqtt_publish(garage_mqtt_topic_state(), (u8*)s, gd_strlen(s), (u8)0, true, (u32)1500);
+}
+
+fn door_apply_name(raw_name: char*) {
+    let n: u32 = garage_name_sanitize(raw_name, &g_door_name[0], (usize)24);
+    if n == 0 {
+        let mac: u8[6];
+        bsp_wifi_get_mac(&mac[0]);
+        garage_name_from_mac(&mac[0], &g_door_name[0], (usize)24);
+    }
+    garage_mqtt_set_device(&g_door_name[0]);
+    zen_mdns_set_hostname(&g_door_name[0]);
+    if zen_net_is_up() {
+        let _mrc: i32 = zen_mdns_announce();
+    }
 }
 
 @used
@@ -534,7 +554,34 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         bsp_uart_puts(":"); bsp_uart_putdec((u32)g_gm_port); bsp_uart_puts("\n");
         return true;
     }
-    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|mqtt ...|crash [clear]|token <tok>|token clear]\n");
+    if bsp_starts_with(cmd, "door name") && (cmd[9] == '\0' || cmd[9] == ' ') {
+        if bsp_streq(cmd, "door name") {
+            bsp_uart_puts("[door] Name: "); bsp_uart_puts(&g_door_name[0]);
+            bsp_uart_puts(" ("); bsp_uart_puts(&g_door_name[0]); bsp_uart_puts(".local)\n");
+            return true;
+        }
+        if bsp_streq(cmd, "door name clear") {
+            let _dr: i32 = zen_kv_del("door.name");
+            door_apply_name("");
+            if zen_mqtt_is_connected() { zen_mqtt_disconnect(); g_gm_retry_now = true; }
+            bsp_uart_puts("[door] Reset name to "); bsp_uart_puts(&g_door_name[0]);
+            bsp_uart_puts(".local\n");
+            return true;
+        }
+        let clean: char[24];
+        let clen: u32 = garage_name_sanitize(&cmd[10], &clean[0], (usize)24);
+        if clen == 0 {
+            bsp_uart_puts("[door] Invalid name (use a-z, 0-9, '-').\n");
+            return true;
+        }
+        let _sr: i32 = zen_kv_set("door.name", (u8*)&clean[0], (u16)clen);
+        door_apply_name(&clean[0]);
+        if zen_mqtt_is_connected() { zen_mqtt_disconnect(); g_gm_retry_now = true; }
+        bsp_uart_puts("[door] Name saved: "); bsp_uart_puts(&g_door_name[0]);
+        bsp_uart_puts(".local\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|name [<n>|clear]|sensor ...|mqtt ...|crash [clear]|token <tok>|token clear]\n");
     return true;
 }
 
@@ -561,6 +608,15 @@ fn task_door(_arg: void*) {
         g_door_token[tlen] = '\0';
     } else {
         g_door_token[0] = '\0';
+    }
+
+    let nbuf: char[24];
+    let nlen: i32 = zen_kv_get("door.name", (u8*)&nbuf[0], (u16)23);
+    if nlen > 0 && nlen <= 23 {
+        nbuf[nlen] = '\0';
+        door_apply_name(&nbuf[0]);
+    } else {
+        door_apply_name("");
     }
 
     let sm: u8[2];
@@ -651,7 +707,7 @@ fn task_door(_arg: void*) {
         if net_up && !was_net_up {
             bsp_rtc_diag_mark((u32)3, now, wifi_heap_free_bytes(), wifi_heap_oom_count());
             let _tprc: i32 = bsp_wifi_set_txpwr(60);
-            zen_mdns_set_hostname("garage");
+            zen_mdns_set_hostname(&g_door_name[0]);
             let _mrc: i32 = zen_mdns_announce();
             last_mdns_ms = now;
             last_ping_ms = now;
@@ -659,7 +715,9 @@ fn task_door(_arg: void*) {
             if !net_started {
                 net_started = true;
                 let _hrc: i32 = zen_httpd_start((u16)80);
-                bsp_uart_puts("[door] HTTP+WS ready on port 80 (garage.local)\n");
+                bsp_uart_puts("[door] HTTP+WS ready on port 80 (");
+                bsp_uart_puts(&g_door_name[0]);
+                bsp_uart_puts(".local)\n");
             }
         }
         was_net_up = net_up;
@@ -751,14 +809,15 @@ fn task_door(_arg: void*) {
                     let p_ptr: char* = (char*)0;
                     if g_gm_user[0] != '\0' { u_ptr = &g_gm_user[0]; }
                     if g_gm_pass[0] != '\0' { p_ptr = &g_gm_pass[0]; }
-                    let mrc: i32 = zen_mqtt_connect(&g_gm_host[0], g_gm_port, "zsh-garage",
+                    let mrc: i32 = zen_mqtt_connect(&g_gm_host[0], g_gm_port, garage_mqtt_client_id(),
                                                     u_ptr, p_ptr, (u16)60, (u32)2500);
                     bsp_wdt_feed();
                     if mrc == 0 {
                         last_mqtt_ping = now;
                         let _sub: i32 = zen_mqtt_subscribe(garage_mqtt_topic_set(), (u8)0, (u32)1500);
-                        let ha: char* = garage_mqtt_ha_discovery_json();
-                        let _d1: i32 = zen_mqtt_publish(garage_mqtt_topic_ha_cfg(), (u8*)ha, gd_strlen(ha), (u8)0, true, (u32)1500);
+                        let ha_buf: char[440];
+                        let ha_len: u16 = garage_mqtt_ha_discovery_json(&ha_buf[0], (usize)440);
+                        let _d1: i32 = zen_mqtt_publish(garage_mqtt_topic_ha_cfg(), (u8*)&ha_buf[0], ha_len, (u8)0, true, (u32)1500);
                         let onl: char* = "online";
                         let _d2: i32 = zen_mqtt_publish(garage_mqtt_topic_avail(), (u8*)onl, (u16)6, (u8)0, true, (u32)1500);
                         garage_mqtt_publish_state(cur);

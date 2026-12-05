@@ -84,6 +84,9 @@ Useful commands:
 door status                  # Current JSON state
 door open | close | toggle   # Trigger relay pulse
 door travel 3000             # Set travel duration in ms (500..60000, saved in ZenKV)
+door name                    # Show current mDNS/MQTT device name (default: garage-<mac4>)
+door name garage2            # Set custom hostname (garage2.local) & MQTT device ID
+door name clear              # Revert to MAC-based default (garage-<mac4>.local)
 door sensor                  # Show hall sensor mode (off | gpio2 high | gpio2 low)
 door sensor sim closed       # Simulate debounced sensor CLOSED
 door sensor sim open         # Simulate debounced sensor OPEN (not closed)

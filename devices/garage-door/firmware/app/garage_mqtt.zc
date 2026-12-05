@@ -1,4 +1,4 @@
-// Pure Zen-C MQTT topic constants, payload parser, and Home Assistant discovery builder.
+// Pure Zen-C device naming, MQTT topics, payload parser, and Home Assistant discovery builder.
 // Hardware/RTOS independent so it is host-testable alongside core/door.zc.
 
 def GM_CMD_OPEN: u32   = 0;
@@ -12,9 +12,68 @@ def GM_ST_OPENING: u32 = 3;
 def GM_ST_CLOSING: u32 = 4;
 def GM_ST_FAULT: u32   = 5;
 
+let g_gm_dev: char[24];
+let g_gm_topic_state: char[52];
+let g_gm_topic_set: char[50];
+let g_gm_topic_avail: char[60];
+let g_gm_topic_ha: char[64];
+let g_gm_client_id: char[32];
+let g_gm_inited: bool = false;
+
 fn gm_tolower(c: u8) -> u8 {
     if c >= (u8)'A' && c <= (u8)'Z' { return c + (u8)32; }
     return c;
+}
+
+fn gm_hex_nibble(v: u8) -> char {
+    let n: u8 = v & (u8)0x0F;
+    if n < (u8)10 { return (char)((u8)'0' + n); }
+    return (char)((u8)'a' + (n - (u8)10));
+}
+
+// Formats default unique hostname `garage-xxxx` from last 2 bytes of 6-byte Wi-Fi MAC.
+fn garage_name_from_mac(mac: u8*, out: char*, cap: usize) {
+    if cap < 12 {
+        if cap > 0 { out[0] = '\0'; }
+        return;
+    }
+    out[0] = 'g'; out[1] = 'a'; out[2] = 'r'; out[3] = 'a';
+    out[4] = 'g'; out[5] = 'e'; out[6] = '-';
+    out[7]  = gm_hex_nibble(mac[4] >> 4);
+    out[8]  = gm_hex_nibble(mac[4]);
+    out[9]  = gm_hex_nibble(mac[5] >> 4);
+    out[10] = gm_hex_nibble(mac[5]);
+    out[11] = '\0';
+}
+
+// Sanitizes a user-supplied mDNS/MQTT device name: lowercase [a-z0-9-], max 20 chars,
+// no leading/trailing '-'. Returns sanitized length (0 if empty/invalid).
+fn garage_name_sanitize(src: char*, out: char*, cap: usize) -> u32 {
+    if cap < 2 || src == (char*)0 {
+        if cap > 0 { out[0] = '\0'; }
+        return 0;
+    }
+    let max_len: usize = cap - 1;
+    if max_len > 20 { max_len = 20; }
+    let i: usize = 0;
+    let o: usize = 0;
+    while src[i] != '\0' && o < max_len {
+        let c: u8 = gm_tolower((u8)src[i]);
+        if c == (u8)'_' { c = (u8)'-'; }
+        let ok: bool = (c >= (u8)'a' && c <= (u8)'z') ||
+                       (c >= (u8)'0' && c <= (u8)'9') ||
+                       (c == (u8)'-' && o > 0);
+        if ok {
+            out[o] = (char)c;
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    while o > 0 && out[o - 1] == '-' {
+        o = o - 1;
+    }
+    out[o] = '\0';
+    return (u32)o;
 }
 
 fn gm_ci_eq(buf: u8*, len: usize, word: char*) -> bool {
@@ -26,10 +85,35 @@ fn gm_ci_eq(buf: u8*, len: usize, word: char*) -> bool {
     return i == len;
 }
 
-fn garage_mqtt_topic_state() -> char*  { return "zsh/home/garage/door/state"; }
-fn garage_mqtt_topic_set() -> char*    { return "zsh/home/garage/door/set"; }
-fn garage_mqtt_topic_avail() -> char*  { return "zsh/home/garage/door/availability"; }
-fn garage_mqtt_topic_ha_cfg() -> char* { return "homeassistant/cover/zsh_garage_door/config"; }
+fn garage_mqtt_set_device(name: char*) {
+    let n: u32 = garage_name_sanitize(name, &g_gm_dev[0], (usize)24);
+    if n == 0 {
+        g_gm_dev[0] = 'g'; g_gm_dev[1] = 'a'; g_gm_dev[2] = 'r';
+        g_gm_dev[3] = 'a'; g_gm_dev[4] = 'g'; g_gm_dev[5] = 'e';
+        g_gm_dev[6] = '\0';
+    }
+    raw {
+        extern int snprintf(char *str, size_t size, const char *format, ...);
+        snprintf(g_gm_topic_state, sizeof(g_gm_topic_state), "zsh/home/%s/door/state", g_gm_dev);
+        snprintf(g_gm_topic_set,   sizeof(g_gm_topic_set),   "zsh/home/%s/door/set", g_gm_dev);
+        snprintf(g_gm_topic_avail, sizeof(g_gm_topic_avail), "zsh/home/%s/door/availability", g_gm_dev);
+        snprintf(g_gm_topic_ha,    sizeof(g_gm_topic_ha),    "homeassistant/cover/zsh_%s/config", g_gm_dev);
+        snprintf(g_gm_client_id,   sizeof(g_gm_client_id),   "zsh-%s", g_gm_dev);
+    }
+    g_gm_inited = true;
+}
+
+fn gm_ensure_init() {
+    if !g_gm_inited {
+        garage_mqtt_set_device("garage");
+    }
+}
+
+fn garage_mqtt_topic_state() -> char*  { gm_ensure_init(); return &g_gm_topic_state[0]; }
+fn garage_mqtt_topic_set() -> char*    { gm_ensure_init(); return &g_gm_topic_set[0]; }
+fn garage_mqtt_topic_avail() -> char*  { gm_ensure_init(); return &g_gm_topic_avail[0]; }
+fn garage_mqtt_topic_ha_cfg() -> char* { gm_ensure_init(); return &g_gm_topic_ha[0]; }
+fn garage_mqtt_client_id() -> char*    { gm_ensure_init(); return &g_gm_client_id[0]; }
 
 fn garage_mqtt_state_str(st: u32) -> char* {
     if st == GM_ST_CLOSED  { return "closed"; }
@@ -43,7 +127,6 @@ fn garage_mqtt_state_str(st: u32) -> char* {
 // Parses MQTT command payload on `.../set` (case-insensitive; supports Home Assistant OPEN/CLOSE/STOP).
 // Returns GM_CMD_* (0..2) or -1 if invalid.
 fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32 {
-    // Trim leading/trailing ASCII whitespace
     let s: usize = 0;
     let e: usize = len;
     while s < e && (payload[s] == (u8)' ' || payload[s] == (u8)'\r' || payload[s] == (u8)'\n') {
@@ -61,17 +144,22 @@ fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32 {
     return -1;
 }
 
-// Returns the compact Home Assistant MQTT Cover auto-discovery JSON payload (< 360 B, fits ZenMQTT).
-fn garage_mqtt_ha_discovery_json() -> char* {
-    let json: char* = (char*)0;
+// Formats the compact Home Assistant MQTT Cover auto-discovery JSON into caller's buffer.
+// Returns length written (< 420 B, fits ZenMQTT's 640 B buffer).
+fn garage_mqtt_ha_discovery_json(buf: char*, cap: usize) -> u16 {
+    gm_ensure_init();
+    let n: i32 = 0;
     raw {
-        json =
-            "{\"name\":\"Garage Door\",\"uniq_id\":\"zsh_garage_door\",\"dev_cla\":\"garage\","
-            "\"cmd_t\":\"zsh/home/garage/door/set\",\"stat_t\":\"zsh/home/garage/door/state\","
-            "\"avty_t\":\"zsh/home/garage/door/availability\","
+        extern int snprintf(char *str, size_t size, const char *format, ...);
+        n = snprintf(buf, cap,
+            "{\"name\":\"Garage (%s)\",\"uniq_id\":\"zsh_%s\",\"dev_cla\":\"garage\","
+            "\"cmd_t\":\"%s\",\"stat_t\":\"%s\",\"avty_t\":\"%s\","
             "\"pl_open\":\"open\",\"pl_cls\":\"close\",\"pl_stop\":\"toggle\","
             "\"stat_open\":\"open\",\"stat_opening\":\"opening\","
-            "\"stat_clsd\":\"closed\",\"stat_closing\":\"closing\"}";
+            "\"stat_clsd\":\"closed\",\"stat_closing\":\"closing\"}",
+            g_gm_dev, g_gm_dev, g_gm_topic_set, g_gm_topic_state, g_gm_topic_avail);
     }
-    return json;
+    if n < 0 { return 0; }
+    if (usize)n >= cap { return (u16)(cap - 1); }
+    return (u16)n;
 }

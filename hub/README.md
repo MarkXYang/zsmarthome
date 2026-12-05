@@ -56,10 +56,12 @@ Because the ESP8266 does not run a DNS resolver for MQTT hosts, pass the broker'
 
 | Topic | Direction | Retain | Payload |
 |---|---|---|---|
-| `homeassistant/cover/zsh_garage_door/config` | Device → Broker | Yes | Home Assistant MQTT Cover discovery JSON |
-| `zsh/home/garage/door/availability` | Device → Broker | Yes | `online` |
-| `zsh/home/garage/door/state` | Device → Broker | Yes | `closed`, `opening`, `open`, `closing`, `unknown`, `fault` |
-| `zsh/home/garage/door/set` | Broker → Device | No | `open`, `close`, `toggle`, `stop` (case-insensitive) |
+| `homeassistant/cover/zsh_<name>/config` | Device → Broker | Yes | Home Assistant MQTT Cover discovery JSON |
+| `zsh/home/<name>/door/availability` | Device → Broker | Yes | `online` |
+| `zsh/home/<name>/door/state` | Device → Broker | Yes | `closed`, `opening`, `open`, `closing`, `unknown`, `fault` |
+| `zsh/home/<name>/door/set` | Broker → Device | No | `open`, `close`, `toggle`, `stop` (case-insensitive) |
+
+*(By default `<name>` is `garage-<last4mac>`, e.g. `garage-a10f`; customize it per board with `door name <name>` so multiple garage doors never collide.)*
 
 ## 4. Test with `mosquitto_sub` / `mosquitto_pub`
 
