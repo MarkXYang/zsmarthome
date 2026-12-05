@@ -9,7 +9,7 @@ small{display:block;color:#999}</style>
 <small id=m></small>
 <script>
 var T=localStorage.t||(localStorage.t=prompt('Token')||''),w;
-function u(j){if(!j||!j.state)return;s.textContent=j.state;s.className=j.state;src.textContent=j.source=='assumed'?'state assumed (no sensor)':'sensor';
+function u(j){if(!j||!j.state)return;s.textContent=j.state;s.className=j.state;src.textContent=j.source=='assumed'?'assumed (no sensor)':'sensor confirmed';
  b.textContent=j.state=='closed'?'Open':j.state=='open'?'Close':'Toggle';
  if((j.state=='opening'||j.state=='closing')&&(!w||w.readyState!=1))setTimeout(p,1000)}
 function c(x){if(x=='toggle'&&b.textContent=='Close'&&!confirm('Close door?'))return;

@@ -39,8 +39,24 @@ struct Door {
 extern fn door_init(d: Door*, restored: u32);
 extern fn door_command(d: Door*, cmd: u32, now: u32) -> i32;
 extern fn door_tick(d: Door*, now: u32);
+extern fn door_sensor_update(d: Door*, closed: bool, now: u32);
 extern fn door_set_state(d: Door*, s: u32);
 extern fn door_status_json(d: Door*, buf: char*, cap: u32) -> u32;
+
+// Debouncer (core/debounce.zc)
+struct Debouncer {
+    inited: bool;
+    stable: bool;
+    candidate: bool;
+    count: u32;
+    threshold: u32;
+}
+extern fn debounce_init(db: Debouncer*, threshold: u32);
+extern fn debounce_update(db: Debouncer*, raw: bool) -> bool;
+
+def GD_SENSOR_OFF: u32        = 0;
+def GD_SENSOR_GPIO2_LOW: u32  = 1;
+def GD_SENSOR_GPIO2_HIGH: u32 = 2;
 
 // HTTP / auth helpers (app/garage_http.zc) and embedded HTML (build/web_ui.c)
 extern fn garage_auth_ok(req: u8*, rlen: usize, token: char*) -> bool;
@@ -57,7 +73,9 @@ extern fn bsp_uart_puts(s: char*);
 extern fn bsp_init_led();
 extern fn bsp_set_led(on: bool);
 extern fn bsp_gpio_out_init(pin: u32, level: bool);
+extern fn bsp_gpio_in_init(pin: u32);
 extern fn bsp_gpio_write(pin: u32, level: bool);
+extern fn bsp_gpio_read(pin: u32) -> bool;
 extern fn bsp_wdt_enable();
 extern fn bsp_wdt_feed();
 extern fn bsp_shell_banner();
@@ -110,12 +128,15 @@ extern void bsp_register_shell_cmd(bsp_shell_app_cb_t cb);
 extern fn app_shell_stack_words() -> u32;
 extern fn app_shell_stack_ptr() -> u32*;
 
-def RELAY_PIN: u32 = 0;
+def RELAY_PIN: u32  = 0;
+def SENSOR_PIN: u32 = 2;
 
 let g_door: Door;
 let g_door_mutex: rtos::rtos_mutex_t;
 let g_door_token: char[36];
 let g_door_ready: bool = false;
+let g_sensor_mode: u32 = 0;
+let g_sensor_db: Debouncer;
 
 let g_shell_q: rtos::rtos_queue_t;
 let g_shell_qbuf: u32[4];
@@ -136,6 +157,15 @@ fn door_save_state(st: u32) {
 }
 
 fn door_exec_cmd(cmd: u32) -> i32 {
+    let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
+    }
+
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
     let rc: i32 = door_command(&g_door, cmd, rtos::rtos_get_tick());
     rtos::rtos_mutex_unlock(&g_door_mutex);
@@ -148,6 +178,15 @@ fn door_exec_cmd(cmd: u32) -> i32 {
 @used
 fn garage_on_status_json(buf: u8*, cap: usize) -> usize {
     if !g_door_ready { return 0; }
+    let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
+    }
+
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
     let n: u32 = door_status_json(&g_door, (char*)buf, (u32)cap);
     rtos::rtos_mutex_unlock(&g_door_mutex);
@@ -254,7 +293,16 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         let st: u32 = GD_UNKNOWN;
         if bsp_streq(arg, "open") { st = GD_OPEN; }
         else if bsp_streq(arg, "closed") { st = GD_CLOSED; }
-        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
+    }
+
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
         door_set_state(&g_door, st);
         rtos::rtos_mutex_unlock(&g_door_mutex);
         if st == GD_OPEN || st == GD_CLOSED { door_save_state(st); }
@@ -292,7 +340,16 @@ fn garage_shell_cmd(cmd: char*) -> bool {
             bsp_uart_puts("[door] Travel must be 500..60000 ms.\n");
             return true;
         }
-        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
+    }
+
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
         g_door.travel_ms = ms;
         rtos::rtos_mutex_unlock(&g_door_mutex);
         let tb: u8[4];
@@ -306,7 +363,47 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         bsp_uart_puts(" ms.\n");
         return true;
     }
-    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|token <tok>|token clear]\n");
+    if bsp_starts_with(cmd, "door sensor") && (cmd[11] == '\0' || cmd[11] == ' ') {
+        if bsp_streq(cmd, "door sensor") {
+            bsp_uart_puts("[door] Sensor mode: ");
+            if g_sensor_mode == GD_SENSOR_GPIO2_LOW { bsp_uart_puts("gpio2 low (closed=LOW)\n"); }
+            else if g_sensor_mode == GD_SENSOR_GPIO2_HIGH { bsp_uart_puts("gpio2 high (closed=HIGH)\n"); }
+            else { bsp_uart_puts("off (GPIO2 used for blue LED)\n"); }
+            return true;
+        }
+        if bsp_streq(cmd, "door sensor off") {
+            g_sensor_mode = GD_SENSOR_OFF;
+            let b: u8[1]; b[0] = (u8)GD_SENSOR_OFF;
+            let _rc: i32 = zen_kv_set("door.sensor", &b[0], (u16)1);
+            bsp_init_led();
+            bsp_uart_puts("[door] Hall sensor disabled (blue LED restored on GPIO2).\n");
+            return true;
+        }
+        if bsp_streq(cmd, "door sensor gpio2 low") || bsp_streq(cmd, "door sensor gpio2 high") {
+            let m: u32 = GD_SENSOR_GPIO2_LOW;
+            if bsp_streq(cmd, "door sensor gpio2 high") { m = GD_SENSOR_GPIO2_HIGH; }
+            g_sensor_mode = m;
+            let b: u8[1]; b[0] = (u8)m;
+            let _rc: i32 = zen_kv_set("door.sensor", &b[0], (u16)1);
+            bsp_gpio_in_init(SENSOR_PIN);
+            debounce_init(&g_sensor_db, (u32)3);
+            bsp_uart_puts("[door] Hall sensor enabled on GPIO2 (blue LED disabled).\n");
+            return true;
+        }
+        if bsp_streq(cmd, "door sensor sim closed") || bsp_streq(cmd, "door sensor sim open") {
+            let is_closed: bool = bsp_streq(cmd, "door sensor sim closed");
+            rtos::rtos_mutex_lock(&g_door_mutex, 500);
+            door_sensor_update(&g_door, is_closed, rtos::rtos_get_tick());
+            rtos::rtos_mutex_unlock(&g_door_mutex);
+            zen_httpd_ws_notify();
+            if is_closed { bsp_uart_puts("[door] Simulated sensor: CLOSED\n"); }
+            else { bsp_uart_puts("[door] Simulated sensor: OPEN (not closed)\n"); }
+            return true;
+        }
+        bsp_uart_puts("usage: door sensor [off|gpio2 low|gpio2 high|sim closed|sim open]\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|token <tok>|token clear]\n");
     return true;
 }
 
@@ -324,6 +421,15 @@ fn task_door(_arg: void*) {
         g_door_token[tlen] = '\0';
     } else {
         g_door_token[0] = '\0';
+    }
+
+    let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
     }
 
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
@@ -424,27 +530,47 @@ fn task_door(_arg: void*) {
             }
         }
 
-        // Update onboard blue LED status pattern (0=power-on, 1=connecting, 2=connected, 3=failed)
-        let wst: i32 = bsp_wifi_get_state();
-        let led_st: u32 = 0;
-        if zen_net_is_up() {
-            led_st = 2;
-        } else if wst > 1 {
-            led_st = 1;
-        } else if has_wifi && !first_join {
-            led_st = 3;
-        }
-        if led_st != led_last_st {
-            led_last_st = led_st;
-            led_st_since = now;
-        }
-        let led_on: bool = led_pattern_on(led_st, now - led_st_since);
-        if led_on != led_last_on {
-            led_last_on = led_on;
-            bsp_set_led(led_on);
+        // Update onboard blue LED only when GPIO2 is not assigned to the hall sensor
+        if g_sensor_mode == GD_SENSOR_OFF {
+            let wst: i32 = bsp_wifi_get_state();
+            let led_st: u32 = 0;
+            if net_up {
+                led_st = 2;
+            } else if wst > 1 {
+                led_st = 1;
+            } else if has_wifi && !first_join {
+                led_st = 3;
+            }
+            if led_st != led_last_st {
+                led_last_st = led_st;
+                led_st_since = now;
+            }
+            let led_on: bool = led_pattern_on(led_st, now - led_st_since);
+            if led_on != led_last_on {
+                led_last_on = led_on;
+                bsp_set_led(led_on);
+            }
+        } else {
+            let raw_lvl: bool = bsp_gpio_read(SENSOR_PIN);
+            let is_closed: bool = raw_lvl;
+            if g_sensor_mode == GD_SENSOR_GPIO2_LOW { is_closed = !raw_lvl; }
+            if debounce_update(&g_sensor_db, is_closed) {
+                rtos::rtos_mutex_lock(&g_door_mutex, 500);
+                door_sensor_update(&g_door, g_sensor_db.stable, now);
+                rtos::rtos_mutex_unlock(&g_door_mutex);
+            }
         }
 
-        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        let sm: u8[2];
+    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
+        g_sensor_mode = (u32)sm[0];
+    }
+    if g_sensor_mode != GD_SENSOR_OFF {
+        bsp_gpio_in_init(SENSOR_PIN);
+        debounce_init(&g_sensor_db, (u32)3);
+    }
+
+    rtos::rtos_mutex_lock(&g_door_mutex, 500);
         door_tick(&g_door, now);
         let cur: u32 = g_door.state;
         rtos::rtos_mutex_unlock(&g_door_mutex);

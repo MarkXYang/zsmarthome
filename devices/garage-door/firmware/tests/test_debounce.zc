@@ -1,0 +1,49 @@
+// Host tests for core/debounce.zc (written in Zen-C).
+extern fn exit(code: i32);
+
+struct Debouncer {
+    inited: bool;
+    stable: bool;
+    candidate: bool;
+    count: u32;
+    threshold: u32;
+}
+
+extern fn debounce_init(db: Debouncer*, threshold: u32);
+extern fn debounce_update(db: Debouncer*, raw: bool) -> bool;
+
+fn check(c: bool, line: i32) {
+    if !c {
+        println "test_debounce.zc assertion failed at line {line}";
+        exit(1);
+    }
+}
+
+fn main() -> i32 {
+    let db: Debouncer;
+    debounce_init(&db, 3);
+
+    // Requires 3 identical samples to lock in initial state
+    check(!debounce_update(&db, true), 1);
+    check(!debounce_update(&db, true), 2);
+    check(debounce_update(&db, true), 3);
+    check(db.inited && db.stable, 4);
+
+    // Single or double glitch is rejected
+    check(!debounce_update(&db, false), 5);
+    check(!debounce_update(&db, false), 6);
+    check(!debounce_update(&db, true), 7);
+    check(db.stable, 8);
+
+    // 3 consecutive samples commit the transition
+    check(!debounce_update(&db, false), 9);
+    check(!debounce_update(&db, false), 10);
+    check(debounce_update(&db, false), 11);
+    check(!db.stable, 12);
+
+    // Steady state produces no further events
+    check(!debounce_update(&db, false), 13);
+
+    println "debounce (Zen-C): all tests passed";
+    return 0;
+}

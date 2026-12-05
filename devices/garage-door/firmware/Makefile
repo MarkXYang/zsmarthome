@@ -62,6 +62,12 @@ test:
 	gcc -std=gnu11 -Wall -Wextra -Wno-unused -fsanitize=address,undefined -c $(B)/test_garage_http_zc.c -o $(B)/test_garage_http.o
 	gcc -fsanitize=address,undefined $(B)/garage_http.o $(B)/test_garage_http.o -o $(B)/test_garage_http
 	./$(B)/test_garage_http
+	$(ZC) transpile --freestanding core/debounce.zc -o $(B)/debounce_zc.c
+	$(ZC) transpile tests/test_debounce.zc -o $(B)/test_debounce_zc.c
+	gcc -std=gnu11 -Wall -Wextra -Wno-unused -fsanitize=address,undefined -DZC_FUNC= -DZC_GLOBAL=static -c $(B)/debounce_zc.c -o $(B)/debounce.o
+	gcc -std=gnu11 -Wall -Wextra -Wno-unused -fsanitize=address,undefined -c $(B)/test_debounce_zc.c -o $(B)/test_debounce.o
+	gcc -fsanitize=address,undefined $(B)/debounce.o $(B)/test_debounce.o -o $(B)/test_debounce
+	./$(B)/test_debounce
 
 $(B)/web_ui.c: ../web/index.html scripts/embed_html.py
 	@mkdir -p $(B)
@@ -70,14 +76,15 @@ $(B)/web_ui.c: ../web/index.html scripts/embed_html.py
 firmware: $(B)/garage_door_esp8266.bin $(B)/garage_door_esp8266.elf
 	@ls -lh $(B)/garage_door_esp8266.elf $(B)/garage_door_esp8266.bin
 
-$(B)/garage_door_esp8266.elf: $(B)/web_ui.c core/door.zc app/garage_http.zc app/led.zc app/main.zc $(ZENRTOS_SRCS)
+$(B)/garage_door_esp8266.elf: $(B)/web_ui.c core/door.zc core/debounce.zc app/garage_http.zc app/led.zc app/main.zc $(ZENRTOS_SRCS)
 	@mkdir -p $(B)
 	$(ZC) transpile --freestanding core/door.zc -o $(B)/door_zc.c
+	$(ZC) transpile --freestanding core/debounce.zc -o $(B)/debounce_zc.c
 	$(ZC) transpile --freestanding app/garage_http.zc -o $(B)/garage_http_zc.c
 	$(ZC) transpile --freestanding app/led.zc -o $(B)/led_zc.c
 	$(ZC) transpile --freestanding app/main.zc -I$(ZENRTOS)/kernel/include -o $(B)/main_zc.c
 	$(XR) $(CFLAGS_ESP) $(LDFLAGS_ESP) \
-	    $(ZENRTOS_SRCS) $(B)/web_ui.c $(B)/door_zc.c $(B)/garage_http_zc.c $(B)/led_zc.c $(B)/main_zc.c \
+	    $(ZENRTOS_SRCS) $(B)/web_ui.c $(B)/door_zc.c $(B)/debounce_zc.c $(B)/garage_http_zc.c $(B)/led_zc.c $(B)/main_zc.c \
 	    $(WIFI_LIBS) -lgcc -o $@
 
 $(B)/garage_door_esp8266.bin: $(B)/garage_door_esp8266.elf

@@ -1,0 +1,58 @@
+// Glitch-resistant digital input debouncer in Zen-C (for M4 hall/reed sensor).
+// Requires `threshold` consecutive identical samples (e.g. 3 x 25 ms = 75 ms)
+// before accepting a state transition.
+
+struct Debouncer {
+    inited: bool;
+    stable: bool;
+    candidate: bool;
+    count: u32;
+    threshold: u32;
+}
+
+fn debounce_init(db: Debouncer*, threshold: u32) {
+    db.inited = false;
+    db.stable = false;
+    db.candidate = false;
+    db.count = 0;
+    if threshold == 0 { db.threshold = 1; } else { db.threshold = threshold; }
+}
+
+// Feed one raw sample. Returns true if the debounced stable state changed (or first locked in).
+fn debounce_update(db: Debouncer*, raw: bool) -> bool {
+    if !db.inited {
+        if db.count == 0 || raw != db.candidate {
+            db.candidate = raw;
+            db.count = 1;
+        } else {
+            db.count = db.count + 1;
+        }
+        if db.count >= db.threshold {
+            db.inited = true;
+            db.stable = raw;
+            db.count = 0;
+            return true;
+        }
+        return false;
+    }
+
+    if raw == db.stable {
+        db.count = 0;
+        db.candidate = raw;
+        return false;
+    }
+
+    if raw != db.candidate {
+        db.candidate = raw;
+        db.count = 1;
+    } else {
+        db.count = db.count + 1;
+    }
+
+    if db.count >= db.threshold {
+        db.stable = raw;
+        db.count = 0;
+        return true;
+    }
+    return false;
+}
