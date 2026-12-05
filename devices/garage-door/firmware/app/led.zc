@@ -1,0 +1,26 @@
+// ESP-01S onboard blue LED (GPIO2, active-LOW) status patterns in Zen-C.
+// Single-color LED (hardware cannot change color), so status is encoded by blink/solid:
+//   LED_POWER_ON   (0): slow 0.5 Hz blink (1000 ms ON / 1000 ms OFF)
+//   LED_CONNECTING (1): fast 5 Hz blink   (100 ms ON / 100 ms OFF)
+//   LED_CONNECTED  (2): solid ON
+//   LED_FAILED     (3): double-blink      (2x 100 ms ON/100 ms OFF, then 700 ms OFF)
+
+def LED_ST_POWER_ON: u32   = 0;
+def LED_ST_CONNECTING: u32 = 1;
+def LED_ST_CONNECTED: u32  = 2;
+def LED_ST_FAILED: u32     = 3;
+
+fn led_pattern_on(st: u32, elapsed_ms: u32) -> bool {
+    if st == LED_ST_CONNECTED {
+        return true;
+    }
+    if st == LED_ST_CONNECTING {
+        return (elapsed_ms % 200) < 100;
+    }
+    if st == LED_ST_FAILED {
+        let p: u32 = elapsed_ms % 1100;
+        return p < 100 || (p >= 200 && p < 300);
+    }
+    // LED_ST_POWER_ON / idle: slow 0.5 Hz
+    return (elapsed_ms % 2000) < 1000;
+}
