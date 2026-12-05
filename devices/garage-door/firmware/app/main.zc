@@ -452,9 +452,6 @@ fn task_door(_arg: void*) {
         if cur != last_state {
             last_state = cur;
             zen_httpd_ws_notify();
-            if cur == GD_CLOSED || cur == GD_OPEN {
-                door_save_state(cur);
-            }
         }
         rtos::rtos_delay(25);
     }
