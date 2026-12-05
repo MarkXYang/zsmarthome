@@ -23,6 +23,8 @@ Gap list (work in zen-rtos, small):
 2. `ZenHTTPD` has a hard-coded dashboard and `/api/led`; needs pluggable route/handler hooks (`/api/door`, `/api/door/toggle`) and a WS broadcast hook for status push.
 3. Auth check hook (token header / query) in httpd.
 
+**Language policy:** all embedded code (door logic, drivers, glue, tests) is written in Zen-C (`.zc`), transpiled with `zc --freestanding`. Plain C/asm only where zen-rtos already requires it (kernel, vectors, Wi-Fi blob adapters) or via `raw {}` blocks for static buffers. Web UI is HTML/JS; host tooling may use Goose.
+
 ## 2. Hardware
 
 ESP-01S relay module (ESP8266 + 1 relay). Usable pins: GPIO0, GPIO2, GPIO1 (TX), GPIO3 (RX).
