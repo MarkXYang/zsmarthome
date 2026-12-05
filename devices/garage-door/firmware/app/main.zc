@@ -208,7 +208,17 @@ fn door_apply_name(raw_name: char*) {
 fn garage_on_mqtt_msg(_topic: char*, payload: u8*, len: u16) {
     let cmd: i32 = garage_mqtt_parse_cmd(payload, (usize)len);
     if cmd >= 0 {
-        let _rc: i32 = door_exec_cmd((u32)cmd);
+        let rc: i32 = door_exec_cmd((u32)cmd);
+        bsp_uart_puts("[mqtt] rx cmd=");
+        if cmd == (i32)GD_CMD_OPEN { bsp_uart_puts("open"); }
+        else if cmd == (i32)GD_CMD_CLOSE { bsp_uart_puts("close"); }
+        else { bsp_uart_puts("toggle"); }
+        if rc == GD_OK { bsp_uart_puts(" -> OK\n"); }
+        else if rc == GD_ERR_BUSY { bsp_uart_puts(" -> BUSY\n"); }
+        else if rc == GD_ERR_RATE { bsp_uart_puts(" -> RATE_LIMITED\n"); }
+        else { bsp_uart_puts(" -> NOOP (already in state)\n"); }
+    } else {
+        bsp_uart_puts("[mqtt] rx unknown payload\n");
     }
 }
 
@@ -719,6 +729,12 @@ fn task_door(_arg: void*) {
                 bsp_uart_puts(&g_door_name[0]);
                 bsp_uart_puts(".local)\n");
             }
+        }
+        if !net_up && was_net_up {
+            if zen_mqtt_is_connected() {
+                zen_mqtt_disconnect();
+            }
+            g_gm_retry_now = true;
         }
         was_net_up = net_up;
 
