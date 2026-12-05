@@ -1,0 +1,44 @@
+// Host tests for app/garage_mqtt.zc (written in Zen-C).
+extern fn exit(code: i32);
+extern fn strstr(h: char*, n: char*) -> char*;
+
+extern fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32;
+extern fn garage_mqtt_state_str(st: u32) -> char*;
+extern fn garage_mqtt_ha_discovery_json() -> char*;
+
+fn check(c: bool, line: i32) {
+    if !c {
+        println "test_garage_mqtt.zc assertion failed at line {line}";
+        exit(1);
+    }
+}
+
+fn slen(s: char*) -> usize {
+    let n: usize = 0;
+    while s[n] != '\0' { n = n + 1; }
+    return n;
+}
+
+fn main() -> i32 {
+    let p1: char* = "open";
+    let p2: char* = "CLOSE\r\n";
+    let p3: char* = "  STOP ";
+    let p4: char* = "toggle";
+    let p5: char* = "invalid";
+    check(garage_mqtt_parse_cmd((u8*)p1, slen(p1)) == 0, 1);
+    check(garage_mqtt_parse_cmd((u8*)p2, slen(p2)) == 1, 2);
+    check(garage_mqtt_parse_cmd((u8*)p3, slen(p3)) == 2, 3);
+    check(garage_mqtt_parse_cmd((u8*)p4, slen(p4)) == 2, 4);
+    check(garage_mqtt_parse_cmd((u8*)p5, slen(p5)) == -1, 5);
+
+    check(strstr(garage_mqtt_state_str(1), "closed") != 0, 6);
+    check(strstr(garage_mqtt_state_str(5), "fault") != 0, 7);
+
+    let cfg: char* = garage_mqtt_ha_discovery_json();
+    let clen: usize = slen(cfg);
+    check(clen > 100 && clen < 500, 8);
+    check(strstr(cfg, "zsh_garage_door") != 0 && strstr(cfg, "garage") != 0, 9);
+
+    println "garage_mqtt (Zen-C): all tests passed (HA cfg={clen} B)";
+    return 0;
+}

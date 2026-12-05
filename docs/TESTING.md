@@ -10,10 +10,11 @@ This guide covers host unit tests, `curl` endpoint tests, automated stress testi
 ```bash
 make -C devices/garage-door/firmware test
 ```
-Runs three Zen-C host test suites:
+Runs four Zen-C host test suites:
 - `test_door.zc` — state machine, relay pulse timing, rate limit, wrap-safe ticks, sensor truth & fault detection.
 - `test_garage_http.zc` — Bearer / `?t=` authentication and command parsing.
 - `test_debounce.zc` — 3-sample digital input debouncer.
+- `test_garage_mqtt.zc` — MQTT topics, case-insensitive command parsing, and Home Assistant cover discovery JSON.
 
 ### Android App (JUnit)
 ```bash
@@ -86,6 +87,9 @@ door travel 3000             # Set travel duration in ms (500..60000, saved in Z
 door sensor                  # Show hall sensor mode (off | gpio2 high | gpio2 low)
 door sensor sim closed       # Simulate debounced sensor CLOSED
 door sensor sim open         # Simulate debounced sensor OPEN (not closed)
+door mqtt                    # Show MQTT broker config & TX/RX status
+door mqtt <ip> [port] [u] [p]# Enable MQTT + Home Assistant discovery (saved in ZenKV)
+door mqtt off                # Disable MQTT and clear broker from ZenKV
 mem                          # Per-task stack high-watermarks + 0xDEADBEEF canary check
 wifi status                  # Wi-Fi state, MAC, free heap, OOM count, critical-section lock stats
 net                          # IPv4, DHCP, ARP/UDP/L2 packet counters

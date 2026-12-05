@@ -65,6 +65,13 @@ extern fn gh_starts_with(buf: u8*, len: usize, prefix: char*) -> bool;
 extern fn garage_web_html() -> char*;
 extern fn garage_web_html_len() -> usize;
 extern fn led_pattern_on(st: u32, elapsed_ms: u32) -> bool;
+extern fn garage_mqtt_topic_state() -> char*;
+extern fn garage_mqtt_topic_set() -> char*;
+extern fn garage_mqtt_topic_avail() -> char*;
+extern fn garage_mqtt_topic_ha_cfg() -> char*;
+extern fn garage_mqtt_state_str(st: u32) -> char*;
+extern fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32;
+extern fn garage_mqtt_ha_discovery_json() -> char*;
 
 // ZenRTOS BSP, Storage, Net, HTTPd & mDNS
 extern fn bsp_get_cpu_freq_hz() -> u32;
@@ -83,6 +90,8 @@ extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
                          led_auto_blink: u32*, telemetry_log_on: u32*);
 extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
+extern fn bsp_copy_token(s: char*, dst: char*, cap: u32) -> u32;
+extern fn bsp_skip_token(s: char*) -> char*;
 extern fn bsp_uart_putdec(val: u32);
 extern fn bsp_uart_puthex(val: u32);
 extern fn wifi_heap_free_bytes() -> u32;
@@ -106,6 +115,18 @@ extern fn zen_mdns_announce() -> i32;
 extern fn zen_httpd_start(port: u16) -> i32;
 extern fn zen_httpd_send_response(slot: i32, status: char*, ctype: char*, body: u8*, blen: usize);
 extern fn zen_httpd_ws_notify();
+extern fn zen_mqtt_set_callback(cb: void*);
+extern fn zen_mqtt_connect(host: char*, port: u16, client_id: char*, user: char*, pass: char*,
+                           keepalive_sec: u16, timeout_ms: u32) -> i32;
+extern fn zen_mqtt_publish(topic: char*, payload: u8*, len: u16, qos: u8, retain: bool,
+                           timeout_ms: u32) -> i32;
+extern fn zen_mqtt_subscribe(topic: char*, qos: u8, timeout_ms: u32) -> i32;
+extern fn zen_mqtt_ping(timeout_ms: u32) -> i32;
+extern fn zen_mqtt_poll(timeout_ms: u32) -> i32;
+extern fn zen_mqtt_disconnect();
+extern fn zen_mqtt_is_connected() -> bool;
+extern fn zen_mqtt_get_tx_count() -> u32;
+extern fn zen_mqtt_get_rx_count() -> u32;
 
 raw {
 extern uint32_t  app_shell_stack_words(void);
@@ -145,6 +166,31 @@ let g_sensor_mode: u32 = 0;
 let g_sensor_db: Debouncer;
 let g_last_crash: u32[7];
 let g_has_crash: bool = false;
+let g_gm_host: char[48];
+let g_gm_user: char[24];
+let g_gm_pass: char[24];
+let g_gm_port: u16 = 1883;
+let g_gm_retry_now: bool = false;
+
+fn gd_strlen(s: char*) -> u16 {
+    let n: u16 = 0;
+    while s[n] != '\0' { n = n + (u16)1; }
+    return n;
+}
+
+fn garage_mqtt_publish_state(st: u32) {
+    if !zen_mqtt_is_connected() { return; }
+    let s: char* = garage_mqtt_state_str(st);
+    let _rc: i32 = zen_mqtt_publish(garage_mqtt_topic_state(), (u8*)s, gd_strlen(s), (u8)0, true, (u32)1500);
+}
+
+@used
+fn garage_on_mqtt_msg(_topic: char*, payload: u8*, len: u16) {
+    let cmd: i32 = garage_mqtt_parse_cmd(payload, (usize)len);
+    if cmd >= 0 {
+        let _rc: i32 = door_exec_cmd((u32)cmd);
+    }
+}
 
 fn crash_print_uart() {
     if !g_has_crash {
@@ -199,15 +245,6 @@ fn door_save_state(st: u32) {
 }
 
 fn door_exec_cmd(cmd: u32) -> i32 {
-    let sm: u8[2];
-    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
-        g_sensor_mode = (u32)sm[0];
-    }
-    if g_sensor_mode != GD_SENSOR_OFF {
-        bsp_gpio_in_init(SENSOR_PIN);
-        debounce_init(&g_sensor_db, (u32)3);
-    }
-
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
     let rc: i32 = door_command(&g_door, cmd, rtos::rtos_get_tick());
     rtos::rtos_mutex_unlock(&g_door_mutex);
@@ -220,15 +257,6 @@ fn door_exec_cmd(cmd: u32) -> i32 {
 @used
 fn garage_on_status_json(buf: u8*, cap: usize) -> usize {
     if !g_door_ready { return 0; }
-    let sm: u8[2];
-    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
-        g_sensor_mode = (u32)sm[0];
-    }
-    if g_sensor_mode != GD_SENSOR_OFF {
-        bsp_gpio_in_init(SENSOR_PIN);
-        debounce_init(&g_sensor_db, (u32)3);
-    }
-
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
     let n: u32 = door_status_json(&g_door, (char*)buf, (u32)cap);
     rtos::rtos_mutex_unlock(&g_door_mutex);
@@ -340,16 +368,7 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         let st: u32 = GD_UNKNOWN;
         if bsp_streq(arg, "open") { st = GD_OPEN; }
         else if bsp_streq(arg, "closed") { st = GD_CLOSED; }
-        let sm: u8[2];
-    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
-        g_sensor_mode = (u32)sm[0];
-    }
-    if g_sensor_mode != GD_SENSOR_OFF {
-        bsp_gpio_in_init(SENSOR_PIN);
-        debounce_init(&g_sensor_db, (u32)3);
-    }
-
-    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
         door_set_state(&g_door, st);
         rtos::rtos_mutex_unlock(&g_door_mutex);
         if st == GD_OPEN || st == GD_CLOSED { door_save_state(st); }
@@ -387,16 +406,7 @@ fn garage_shell_cmd(cmd: char*) -> bool {
             bsp_uart_puts("[door] Travel must be 500..60000 ms.\n");
             return true;
         }
-        let sm: u8[2];
-    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
-        g_sensor_mode = (u32)sm[0];
-    }
-    if g_sensor_mode != GD_SENSOR_OFF {
-        bsp_gpio_in_init(SENSOR_PIN);
-        debounce_init(&g_sensor_db, (u32)3);
-    }
-
-    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
         g_door.travel_ms = ms;
         rtos::rtos_mutex_unlock(&g_door_mutex);
         let tb: u8[4];
@@ -460,7 +470,71 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         bsp_uart_puts("[crash] Cleared.\n");
         return true;
     }
-    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|crash [clear]|token <tok>|token clear]\n");
+    if bsp_starts_with(cmd, "door mqtt") && (cmd[9] == '\0' || cmd[9] == ' ') {
+        if bsp_streq(cmd, "door mqtt") {
+            if g_gm_host[0] == '\0' {
+                bsp_uart_puts("[mqtt] Disabled. Use 'door mqtt <host> [port] [user] [pass]'\n");
+            } else {
+                bsp_uart_puts("[mqtt] Broker: "); bsp_uart_puts(&g_gm_host[0]);
+                bsp_uart_puts(":"); bsp_uart_putdec((u32)g_gm_port);
+                if zen_mqtt_is_connected() { bsp_uart_puts(" (CONNECTED, tx="); }
+                else { bsp_uart_puts(" (DISCONNECTED, tx="); }
+                bsp_uart_putdec(zen_mqtt_get_tx_count());
+                bsp_uart_puts(" rx="); bsp_uart_putdec(zen_mqtt_get_rx_count());
+                bsp_uart_puts(")\n");
+            }
+            return true;
+        }
+        if bsp_streq(cmd, "door mqtt off") {
+            g_gm_host[0] = '\0';
+            g_gm_user[0] = '\0';
+            g_gm_pass[0] = '\0';
+            zen_mqtt_disconnect();
+            let _r1: i32 = zen_kv_del("mqtt.host");
+            let _r2: i32 = zen_kv_del("mqtt.user");
+            let _r3: i32 = zen_kv_del("mqtt.pass");
+            bsp_uart_puts("[mqtt] Disabled and cleared from ZenKV.\n");
+            return true;
+        }
+        let p: char* = &cmd[10];
+        let hn: u32 = bsp_copy_token(p, &g_gm_host[0], (u32)47);
+        if hn == 0 {
+            bsp_uart_puts("usage: door mqtt <host> [port] [user] [pass] | off\n");
+            return true;
+        }
+        p = bsp_skip_token(p);
+        let port_str: char[8];
+        let port_val: u32 = 1883;
+        if bsp_copy_token(p, &port_str[0], (u32)7) > 0 {
+            let pv: u32 = 0;
+            let k: u32 = 0;
+            while port_str[k] >= '0' && port_str[k] <= '9' {
+                pv = pv * 10 + (u32)(port_str[k] - '0');
+                k = k + 1;
+            }
+            if pv > 0 && pv <= 65535 { port_val = pv; }
+            p = bsp_skip_token(p);
+        }
+        g_gm_port = (u16)port_val;
+        let un: u32 = bsp_copy_token(p, &g_gm_user[0], (u32)23);
+        p = bsp_skip_token(p);
+        let pn: u32 = bsp_copy_token(p, &g_gm_pass[0], (u32)23);
+        let _s1: i32 = zen_kv_set("mqtt.host", (u8*)&g_gm_host[0], (u16)hn);
+        let pb: u8[2];
+        pb[0] = (u8)(g_gm_port & 0xFF);
+        pb[1] = (u8)((g_gm_port >> 8) & 0xFF);
+        let _s2: i32 = zen_kv_set("mqtt.port", &pb[0], (u16)2);
+        if un > 0 { let _s3: i32 = zen_kv_set("mqtt.user", (u8*)&g_gm_user[0], (u16)un); }
+        else { let _d3: i32 = zen_kv_del("mqtt.user"); }
+        if pn > 0 { let _s4: i32 = zen_kv_set("mqtt.pass", (u8*)&g_gm_pass[0], (u16)pn); }
+        else { let _d4: i32 = zen_kv_del("mqtt.pass"); }
+        zen_mqtt_disconnect();
+        g_gm_retry_now = true;
+        bsp_uart_puts("[mqtt] Saved broker "); bsp_uart_puts(&g_gm_host[0]);
+        bsp_uart_puts(":"); bsp_uart_putdec((u32)g_gm_port); bsp_uart_puts("\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|sensor ...|mqtt ...|crash [clear]|token <tok>|token clear]\n");
     return true;
 }
 
@@ -493,6 +567,17 @@ fn task_door(_arg: void*) {
     if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
         g_sensor_mode = (u32)sm[0];
     }
+    let mhn: i32 = zen_kv_get("mqtt.host", (u8*)&g_gm_host[0], (u16)47);
+    if mhn > 0 && mhn <= 47 { g_gm_host[mhn] = '\0'; } else { g_gm_host[0] = '\0'; }
+    let mpb: u8[2];
+    if zen_kv_get("mqtt.port", &mpb[0], (u16)2) == 2 {
+        let pv: u16 = (u16)mpb[0] | ((u16)mpb[1] << 8);
+        if pv > 0 { g_gm_port = pv; }
+    }
+    let mun: i32 = zen_kv_get("mqtt.user", (u8*)&g_gm_user[0], (u16)23);
+    if mun > 0 && mun <= 23 { g_gm_user[mun] = '\0'; } else { g_gm_user[0] = '\0'; }
+    let mpn: i32 = zen_kv_get("mqtt.pass", (u8*)&g_gm_pass[0], (u16)23);
+    if mpn > 0 && mpn <= 23 { g_gm_pass[mpn] = '\0'; } else { g_gm_pass[0] = '\0'; }
     if g_sensor_mode != GD_SENSOR_OFF {
         bsp_gpio_in_init(SENSOR_PIN);
         debounce_init(&g_sensor_db, (u32)3);
@@ -529,6 +614,8 @@ fn task_door(_arg: void*) {
     let last_join_try: u32 = 0;
     let last_mdns_ms: u32 = 0;
     let last_ping_ms: u32 = 0;
+    let last_mqtt_try: u32 = 0;
+    let last_mqtt_ping: u32 = 0;
     let ping_seq: u16 = 0;
     let ping_fails: u32 = 0;
     let first_join: bool = true;
@@ -641,16 +728,7 @@ fn task_door(_arg: void*) {
             }
         }
 
-        let sm: u8[2];
-    if zen_kv_get("door.sensor", &sm[0], (u16)2) == 1 && (u32)sm[0] <= GD_SENSOR_GPIO2_HIGH {
-        g_sensor_mode = (u32)sm[0];
-    }
-    if g_sensor_mode != GD_SENSOR_OFF {
-        bsp_gpio_in_init(SENSOR_PIN);
-        debounce_init(&g_sensor_db, (u32)3);
-    }
-
-    rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
         door_tick(&g_door, now);
         let cur: u32 = g_door.state;
         rtos::rtos_mutex_unlock(&g_door_mutex);
@@ -658,6 +736,45 @@ fn task_door(_arg: void*) {
         if cur != last_state {
             last_state = cur;
             zen_httpd_ws_notify();
+            garage_mqtt_publish_state(cur);
+        }
+
+        // Optional MQTT client (active only when broker is configured via `door mqtt <host>`)
+        if net_up && g_gm_host[0] != '\0' {
+            if !zen_mqtt_is_connected() {
+                if g_gm_retry_now || (now - last_mqtt_try) >= 10000 {
+                    g_gm_retry_now = false;
+                    last_mqtt_try = now;
+                    bsp_wdt_feed();
+                    raw { zen_mqtt_set_callback((void *)garage_on_mqtt_msg); }
+                    let u_ptr: char* = (char*)0;
+                    let p_ptr: char* = (char*)0;
+                    if g_gm_user[0] != '\0' { u_ptr = &g_gm_user[0]; }
+                    if g_gm_pass[0] != '\0' { p_ptr = &g_gm_pass[0]; }
+                    let mrc: i32 = zen_mqtt_connect(&g_gm_host[0], g_gm_port, "zsh-garage",
+                                                    u_ptr, p_ptr, (u16)60, (u32)2500);
+                    bsp_wdt_feed();
+                    if mrc == 0 {
+                        last_mqtt_ping = now;
+                        let _sub: i32 = zen_mqtt_subscribe(garage_mqtt_topic_set(), (u8)0, (u32)1500);
+                        let ha: char* = garage_mqtt_ha_discovery_json();
+                        let _d1: i32 = zen_mqtt_publish(garage_mqtt_topic_ha_cfg(), (u8*)ha, gd_strlen(ha), (u8)0, true, (u32)1500);
+                        let onl: char* = "online";
+                        let _d2: i32 = zen_mqtt_publish(garage_mqtt_topic_avail(), (u8*)onl, (u16)6, (u8)0, true, (u32)1500);
+                        garage_mqtt_publish_state(cur);
+                        bsp_uart_puts("[mqtt] Connected & published HA discovery.\n");
+                    }
+                    bsp_wdt_feed();
+                }
+            } else {
+                let _pr: i32 = zen_mqtt_poll((u32)10);
+                if (now - last_mqtt_ping) >= 30000 {
+                    last_mqtt_ping = now;
+                    bsp_wdt_feed();
+                    let _kp: i32 = zen_mqtt_ping((u32)1000);
+                    bsp_wdt_feed();
+                }
+            }
         }
         rtos::rtos_delay(25);
     }

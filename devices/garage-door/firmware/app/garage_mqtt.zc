@@ -1,0 +1,77 @@
+// Pure Zen-C MQTT topic constants, payload parser, and Home Assistant discovery builder.
+// Hardware/RTOS independent so it is host-testable alongside core/door.zc.
+
+def GM_CMD_OPEN: u32   = 0;
+def GM_CMD_CLOSE: u32  = 1;
+def GM_CMD_TOGGLE: u32 = 2;
+
+def GM_ST_UNKNOWN: u32 = 0;
+def GM_ST_CLOSED: u32  = 1;
+def GM_ST_OPEN: u32    = 2;
+def GM_ST_OPENING: u32 = 3;
+def GM_ST_CLOSING: u32 = 4;
+def GM_ST_FAULT: u32   = 5;
+
+fn gm_tolower(c: u8) -> u8 {
+    if c >= (u8)'A' && c <= (u8)'Z' { return c + (u8)32; }
+    return c;
+}
+
+fn gm_ci_eq(buf: u8*, len: usize, word: char*) -> bool {
+    let i: usize = 0;
+    while word[i] != '\0' {
+        if i >= len || gm_tolower(buf[i]) != gm_tolower((u8)word[i]) { return false; }
+        i = i + 1;
+    }
+    return i == len;
+}
+
+fn garage_mqtt_topic_state() -> char*  { return "zsh/home/garage/door/state"; }
+fn garage_mqtt_topic_set() -> char*    { return "zsh/home/garage/door/set"; }
+fn garage_mqtt_topic_avail() -> char*  { return "zsh/home/garage/door/availability"; }
+fn garage_mqtt_topic_ha_cfg() -> char* { return "homeassistant/cover/zsh_garage_door/config"; }
+
+fn garage_mqtt_state_str(st: u32) -> char* {
+    if st == GM_ST_CLOSED  { return "closed"; }
+    if st == GM_ST_OPEN    { return "open"; }
+    if st == GM_ST_OPENING { return "opening"; }
+    if st == GM_ST_CLOSING { return "closing"; }
+    if st == GM_ST_FAULT   { return "fault"; }
+    return "unknown";
+}
+
+// Parses MQTT command payload on `.../set` (case-insensitive; supports Home Assistant OPEN/CLOSE/STOP).
+// Returns GM_CMD_* (0..2) or -1 if invalid.
+fn garage_mqtt_parse_cmd(payload: u8*, len: usize) -> i32 {
+    // Trim leading/trailing ASCII whitespace
+    let s: usize = 0;
+    let e: usize = len;
+    while s < e && (payload[s] == (u8)' ' || payload[s] == (u8)'\r' || payload[s] == (u8)'\n') {
+        s = s + 1;
+    }
+    while e > s && (payload[e - 1] == (u8)' ' || payload[e - 1] == (u8)'\r' || payload[e - 1] == (u8)'\n') {
+        e = e - 1;
+    }
+    let n: usize = e - s;
+    if n == 0 { return -1; }
+    if gm_ci_eq(&payload[s], n, "open")   { return (i32)GM_CMD_OPEN; }
+    if gm_ci_eq(&payload[s], n, "close")  { return (i32)GM_CMD_CLOSE; }
+    if gm_ci_eq(&payload[s], n, "toggle") { return (i32)GM_CMD_TOGGLE; }
+    if gm_ci_eq(&payload[s], n, "stop")   { return (i32)GM_CMD_TOGGLE; }
+    return -1;
+}
+
+// Returns the compact Home Assistant MQTT Cover auto-discovery JSON payload (< 360 B, fits ZenMQTT).
+fn garage_mqtt_ha_discovery_json() -> char* {
+    let json: char* = (char*)0;
+    raw {
+        json =
+            "{\"name\":\"Garage Door\",\"uniq_id\":\"zsh_garage_door\",\"dev_cla\":\"garage\","
+            "\"cmd_t\":\"zsh/home/garage/door/set\",\"stat_t\":\"zsh/home/garage/door/state\","
+            "\"avty_t\":\"zsh/home/garage/door/availability\","
+            "\"pl_open\":\"open\",\"pl_cls\":\"close\",\"pl_stop\":\"toggle\","
+            "\"stat_open\":\"open\",\"stat_opening\":\"opening\","
+            "\"stat_clsd\":\"closed\",\"stat_closing\":\"closing\"}";
+    }
+    return json;
+}
