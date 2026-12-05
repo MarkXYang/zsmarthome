@@ -63,6 +63,7 @@ extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
                          led_auto_blink: u32*, telemetry_log_on: u32*);
 extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
+extern fn bsp_uart_putdec(val: u32);
 extern fn bsp_wifi_connect(ssid: char*, pass: char*) -> i32;
 extern fn bsp_wifi_get_state() -> i32;
 extern fn bsp_wifi_set_txpwr(pwr: i32) -> i32;
@@ -274,7 +275,33 @@ fn garage_shell_cmd(cmd: char*) -> bool {
         bsp_uart_puts("[door] Auth token saved.\n");
         return true;
     }
-    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|token <tok>|token clear]\n");
+    if bsp_starts_with(cmd, "door travel ") {
+        let arg: char* = &cmd[12];
+        let ms: u32 = 0;
+        let i: u32 = 0;
+        while arg[i] >= '0' && arg[i] <= '9' {
+            ms = ms * 10 + (u32)(arg[i] - '0');
+            i = i + 1;
+        }
+        if ms < 500 || ms > 60000 {
+            bsp_uart_puts("[door] Travel must be 500..60000 ms.\n");
+            return true;
+        }
+        rtos::rtos_mutex_lock(&g_door_mutex, 500);
+        g_door.travel_ms = ms;
+        rtos::rtos_mutex_unlock(&g_door_mutex);
+        let tb: u8[4];
+        tb[0] = (u8)(ms & 0xFF);
+        tb[1] = (u8)((ms >> 8) & 0xFF);
+        tb[2] = (u8)((ms >> 16) & 0xFF);
+        tb[3] = (u8)((ms >> 24) & 0xFF);
+        let _rc: i32 = zen_kv_set("door.travel", &tb[0], (u16)4);
+        bsp_uart_puts("[door] Travel time set to ");
+        bsp_uart_putdec(ms);
+        bsp_uart_puts(" ms.\n");
+        return true;
+    }
+    bsp_uart_puts("usage: door [status|open|close|toggle|set open|closed|unknown|travel <ms>|token <tok>|token clear]\n");
     return true;
 }
 
@@ -296,6 +323,13 @@ fn task_door(_arg: void*) {
 
     rtos::rtos_mutex_lock(&g_door_mutex, 500);
     door_init(&g_door, restored);
+    let travel_ms: u32 = 3000;
+    let tb: u8[4];
+    if zen_kv_get("door.travel", &tb[0], (u16)4) == 4 {
+        let saved_ms: u32 = (u32)tb[0] | ((u32)tb[1] << 8) | ((u32)tb[2] << 16) | ((u32)tb[3] << 24);
+        if saved_ms >= 500 && saved_ms <= 60000 { travel_ms = saved_ms; }
+    }
+    g_door.travel_ms = travel_ms;
     let last_state: u32 = g_door.state;
     g_door_ready = true;
     rtos::rtos_mutex_unlock(&g_door_mutex);
