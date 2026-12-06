@@ -48,6 +48,7 @@ make -C devices/garage-door/firmware flash-esp32c6 C6_PORT=/dev/ttyACM0
 make -C devices/garage-door/firmware shell-esp32c6 C6_PORT=/dev/ttyACM0
 # Inside zensh>:
 #   wifi save <ssid> <password>
+#   wifi connect
 #   door name garage-c6
 #   door token <your_secret>
 #   door sensor low

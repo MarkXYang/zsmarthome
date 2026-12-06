@@ -26,7 +26,7 @@ make -C devices/garage-door/firmware flash PORT=/dev/ttyUSB0
 make -C devices/garage-door/firmware shell PORT=/dev/ttyUSB0
 # Inside zensh>:
 #   wifi save <ssid> <password>
-#   wifi join
+#   wifi connect
 #   door token <your_secret>
 ```
 

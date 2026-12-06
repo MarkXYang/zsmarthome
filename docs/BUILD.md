@@ -5,7 +5,7 @@
   2. Build garage door firmware: `make -C devices/garage-door/firmware firmware`
   3. Flash to ESP-01S: `make -C devices/garage-door/firmware flash PORT=/dev/ttyUSB0`
 - First-time provisioning over serial shell (`zensh>` at 115200):
-  - `wifi save <ssid> <pass>` then `wifi join` (auto-joins on future boots)
+  - `wifi save <ssid> <pass>` then `wifi connect` (auto-connects on future boots)
   - `door token <secret>` (optional bearer token for `POST /api/door` and `/ws?t=<secret>`)
   - `door status` / `door toggle` / `door set open|closed|unknown`
 
