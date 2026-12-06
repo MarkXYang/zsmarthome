@@ -613,17 +613,26 @@ fn task_door(_arg: void*) {
     g_door_ready = true;
     rtos::rtos_mutex_unlock(&g_door_mutex);
 
-    // Auto-join saved Wi-Fi credentials (`wifi save <ssid> <pass>`)
+    // Auto-join saved Wi-Fi credentials (`wifi save <ssid> <pass>` stores "wifi.ssid"/"wifi.pass" on ESP32-C6)
     let ssid: char[34];
     let pass: char[66];
     let has_wifi: bool = false;
-    let sn: i32 = zen_kv_get("wifi_ssid", (u8*)&ssid[0], (u16)32);
+    let sn: i32 = zen_kv_get("wifi.ssid", (u8*)&ssid[0], (u16)32);
     if sn > 0 {
         ssid[sn] = '\0';
-        let pn: i32 = zen_kv_get("wifi_pass", (u8*)&pass[0], (u16)64);
+        let pn: i32 = zen_kv_get("wifi.pass", (u8*)&pass[0], (u16)64);
         if pn < 0 { pn = 0; }
         pass[pn] = '\0';
         has_wifi = true;
+    } else {
+        sn = zen_kv_get("wifi_ssid", (u8*)&ssid[0], (u16)32);
+        if sn > 0 {
+            ssid[sn] = '\0';
+            let pn: i32 = zen_kv_get("wifi_pass", (u8*)&pass[0], (u16)64);
+            if pn < 0 { pn = 0; }
+            pass[pn] = '\0';
+            has_wifi = true;
+        }
     }
 
     let net_started: bool = false;
