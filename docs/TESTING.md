@@ -104,8 +104,16 @@ door mqtt                    # Show MQTT broker config & TX/RX status
 door mqtt <ip> [port] [u] [p]# Enable MQTT + Home Assistant discovery (saved in ZenKV)
 door mqtt off                # Disable MQTT and clear broker from ZenKV
 mem                          # Per-task stack high-watermarks + 0xDEADBEEF canary check
-wifi status                  # Wi-Fi state, MAC, free heap, OOM count, critical-section lock stats
-net                          # IPv4, DHCP, ARP/UDP/L2 packet counters
+ps / uptime                  # Task table, CPU load, and system uptime
+wifi [status|mac|init|scan]  # Universal Wi-Fi commands (ESP8266, ESP32-C6, ESP32)
+wifi save <ssid> [pass]      # Save Wi-Fi credentials to ZenKV NVS
+wifi connect [<ssid> [pass]] # Connect to saved AP (no args) or specified AP
+wifi disconnect              # Disconnect from AP
+net  (alias: ifconfig)       # IPv4, DHCP, mask, gateway, DNS & packet stats
+dns <host> (alias: nslookup) # DNS lookup
+ntp [srv] (alias: sntp)      # Sync UTC clock via NTP (ESP8266 & ESP32-C6)
+ping <ip|host>               # ICMP echo ping
+mdns name <n> (alias: mdns hostname <n>) # Set .local hostname & announce
 ```
 
 ### Reading `wifi status` Lock Telemetry
