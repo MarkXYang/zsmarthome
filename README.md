@@ -7,7 +7,8 @@ Smarthome system built on [zen-rtos](https://github.com/MarkXYang/zen-rtos) usin
 ## Status
 - **M0–M5 (Firmware, Hardware & Hub):** Verified on ESP-01S hardware — Zen-C door state machine, GPIO0 active-HIGH relay pulse (`COM+NO`), HTTP REST (`/api/door`, `/api/status`, `/api/crash`), multiplexed WebSocket (`/ws`), Bearer/`?t=` auth, embedded Web UI, mDNS (`garage.local`), blue LED status patterns, hardware WDT + RTC/ZenKV crash breadcrumb, gateway keepalive, debounced hall/reed sensor support on GPIO2, and optional MQTT 3.1.1 client with Home Assistant Cover auto-discovery (`door mqtt`).
 - **M6 (Android App):** Verified on Android hardware — Kotlin + Jetpack Compose app in `apps/android/` with live WebSocket, REST fallback, LAN mDNS discovery, Close confirmation dialog, and device telemetry.
-- **Next:** M7 (iOS SwiftUI app), M8 (ESP32 / STM32 devices).
+- **M7 (iOS App):** Native SwiftUI app in `apps/ios/` (`XcodeGen` `project.yml`, iOS 16+, `URLSessionWebSocketTask`, Bonjour `_http._tcp.` discovery, Close confirmation dialog, telemetry, and `XCTest` unit tests).
+- **Next:** M8 (ESP32 / STM32 devices).
 
 ## Firmware Quickstart (ESP8266 ESP-01S)
 ```bash
@@ -52,6 +53,15 @@ The built APK is at `apps/android/app/build/outputs/apk/debug/app-debug.apk` (yo
 2. Open **zSmartHome** and tap **Settings**.
 3. Tap **Discover on LAN (mDNS)** to auto-fill the device IP, or enter the IP directly (e.g. `10.0.0.27`).
 4. Enter your `door token` (if configured) and tap **Save**.
+
+## iOS App Installation (`apps/ios/`)
+See [apps/ios/README.md](apps/ios/README.md) for full macOS / Xcode instructions:
+```bash
+brew install xcodegen
+cd apps/ios
+xcodegen generate
+open ZSmartHome.xcodeproj   # Select your Team & iPhone, then Cmd + R
+```
 
 ## Documentation
 - [DESIGN.md](DESIGN.md) — system architecture, protocol/framework comparison, milestones
