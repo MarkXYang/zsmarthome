@@ -4,6 +4,7 @@ extern fn door_init(d: Door*, restored: u32);
 extern fn door_command(d: Door*, cmd: u32, now: u32) -> i32;
 extern fn door_tick(d: Door*, now: u32);
 extern fn door_sensor_update(d: Door*, closed: bool, now: u32);
+extern fn door_dual_sensor_update(d: Door*, closed: bool, opened: bool, now: u32);
 extern fn door_status_json(d: Door*, buf: char*, cap: u32) -> u32;
 
 def DOOR_UNKNOWN: u32 = 0;
@@ -23,6 +24,8 @@ struct Door {
     have_pulse: bool;
     sensor_present: bool;
     sensor_closed: bool;
+    open_sensor_present: bool;
+    sensor_open: bool;
     pulse_start: u32;
     last_pulse_end: u32;
     travel_start: u32;
@@ -91,6 +94,25 @@ fn main() -> i32 {
     check(d.state == DOOR_FAULT, 23);
     door_sensor_update(&d, true, 36000); check(d.state == DOOR_CLOSED, 24);
     door_sensor_update(&d, false, 40000); check(d.state == DOOR_OPENING, 25);
+
+    // dual sensors (closed + open limit switches, e.g. ESP32-C6)
+    door_init(&d, DOOR_UNKNOWN);
+    door_dual_sensor_update(&d, true, false, 0); check(d.state == DOOR_CLOSED, 27);
+    door_dual_sensor_update(&d, false, false, 100); check(d.state == DOOR_OPENING, 28);
+    door_dual_sensor_update(&d, false, true, 5000); check(d.state == DOOR_OPEN, 29);
+    door_dual_sensor_update(&d, false, false, 6000); check(d.state == DOOR_CLOSING, 30);
+    // both active simultaneously => fault
+    door_dual_sensor_update(&d, true, true, 7000); check(d.state == DOOR_FAULT, 31);
+    // opening timeout without reaching open switch => fault
+    door_init(&d, DOOR_CLOSED);
+    door_dual_sensor_update(&d, true, false, 10000);
+    check(door_command(&d, CMD_OPEN, 11000) == 0, 32);
+    door_dual_sensor_update(&d, false, false, 12000);
+    door_tick(&d, 11400); door_tick(&d, 27000); check(d.state == DOOR_FAULT, 33);
+
+    // restore opening state for JSON check
+    door_init(&d, DOOR_UNKNOWN);
+    door_sensor_update(&d, false, 40000);
 
     let b: char[64];
     let n: u32 = door_status_json(&d, b, 64);

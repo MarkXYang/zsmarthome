@@ -30,6 +30,8 @@ struct Door {
     have_pulse: bool;
     sensor_present: bool;
     sensor_closed: bool;
+    open_sensor_present: bool;
+    sensor_open: bool;
     pulse_start: u32;
     last_pulse_end: u32;
     travel_start: u32;
@@ -47,6 +49,8 @@ fn door_init(d: Door*, restored: u32) {
     d.have_pulse = false;
     d.sensor_present = false;
     d.sensor_closed = false;
+    d.open_sensor_present = false;
+    d.sensor_open = false;
     d.pulse_start = 0;
     d.last_pulse_end = 0;
     d.travel_start = 0;
@@ -87,15 +91,20 @@ fn door_tick(d: Door*, now: u32) {
     }
     if (d.state == DOOR_OPENING || d.state == DOOR_CLOSING) && (now - d.travel_start) >= d.travel_ms {
         let closing: bool = d.state == DOOR_CLOSING;
-        if d.sensor_present {
-            // sensor contradicts the expected end state => fault
-            if d.sensor_closed == closing {
-                if closing { d.state = DOOR_CLOSED; } else { d.state = DOOR_OPEN; }
+        if closing {
+            if d.sensor_present {
+                if d.sensor_closed { d.state = DOOR_CLOSED; } else { d.state = DOOR_FAULT; }
             } else {
-                d.state = DOOR_FAULT;
+                d.state = DOOR_CLOSED;
             }
         } else {
-            if closing { d.state = DOOR_CLOSED; } else { d.state = DOOR_OPEN; }
+            if d.open_sensor_present {
+                if d.sensor_open { d.state = DOOR_OPEN; } else { d.state = DOOR_FAULT; }
+            } else if d.sensor_present {
+                if !d.sensor_closed { d.state = DOOR_OPEN; } else { d.state = DOOR_FAULT; }
+            } else {
+                d.state = DOOR_OPEN;
+            }
         }
     }
 }
@@ -109,6 +118,28 @@ fn door_sensor_update(d: Door*, closed: bool, now: u32) {
     } else if d.state == DOOR_CLOSED || d.state == DOOR_UNKNOWN || d.state == DOOR_FAULT {
         // left the closed position without our command (remote / wall button)
         d.state = DOOR_OPENING;
+        d.travel_start = now;
+    }
+}
+
+fn door_dual_sensor_update(d: Door*, closed: bool, opened: bool, now: u32) {
+    d.sensor_present = true;
+    d.open_sensor_present = true;
+    d.sensor_closed = closed;
+    d.sensor_open = opened;
+    d.sensor_source = true;
+    if closed && opened {
+        // Impossible physical state (both limit switches active simultaneously)
+        d.state = DOOR_FAULT;
+    } else if closed {
+        d.state = DOOR_CLOSED;
+    } else if opened {
+        d.state = DOOR_OPEN;
+    } else if d.state == DOOR_CLOSED || d.state == DOOR_UNKNOWN || d.state == DOOR_FAULT {
+        d.state = DOOR_OPENING;
+        d.travel_start = now;
+    } else if d.state == DOOR_OPEN {
+        d.state = DOOR_CLOSING;
         d.travel_start = now;
     }
 }

@@ -28,6 +28,8 @@ struct Door {
     have_pulse: bool;
     sensor_present: bool;
     sensor_closed: bool;
+    open_sensor_present: bool;
+    sensor_open: bool;
     pulse_start: u32;
     last_pulse_end: u32;
     travel_start: u32;
