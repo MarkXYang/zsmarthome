@@ -67,6 +67,7 @@ extern fn garage_parse_cmd(body: u8*, blen: usize) -> i32;
 extern fn gh_starts_with(buf: u8*, len: usize, prefix: char*) -> bool;
 extern fn garage_web_html() -> char*;
 extern fn garage_web_html_len() -> usize;
+extern fn led_pattern_on(st: u32, elapsed_ms: u32) -> bool;
 
 extern fn garage_name_from_mac(mac: u8*, out: char*, cap: usize);
 extern fn garage_name_sanitize(src: char*, out: char*, cap: usize) -> u32;
@@ -545,23 +546,22 @@ fn garage_shell_cmd(cmd: char*) -> bool {
     return true;
 }
 
-// Color-coded WS2812B RGB LED status (0xGGRRBB format for bsp_ws2812_write_grb)
-fn c6_update_rgb_led(net_up: bool, door_st: u32) {
-    let grb: u32 = 0x001018; // dim magenta: Wi-Fi connecting
-    if net_up {
-        if door_st == GD_CLOSED       { grb = 0x180000; } // green
-        else if door_st == GD_OPEN    { grb = 0x0C1800; } // amber/orange
-        else if door_st == GD_FAULT   { grb = 0x002000; } // red
-        else if door_st == GD_OPENING || door_st == GD_CLOSING { grb = 0x000020; } // blue
-        else                          { grb = 0x080808; } // dim white (unknown)
-    }
-    bsp_ws2812_write_grb(grb);
+// WS2812B RGB LED status matching ESP8266 app/led.zc Wi-Fi patterns (0xGGRRBB format):
+//   0 (POWER_ON)  : slow 0.5 Hz blue blink
+//   1 (CONNECTING): fast 5 Hz blue blink
+//   2 (CONNECTED) : solid green
+//   3 (FAILED)    : red double-blink
+fn c6_led_color_for_state(led_st: u32, on: bool) -> u32 {
+    if !on { return 0x000000; }
+    if led_st == 2 { return 0x200000; } // green
+    if led_st == 3 { return 0x002000; } // red
+    return 0x000020;                  // blue (power-on / connecting)
 }
 
 fn task_door(_arg: void*) {
     // Initialize WS2812B RGB LED here (after rtos_start() enables CLINT_MTIME)
     bsp_init_led();
-    bsp_ws2812_write_grb(0x001018); // dim magenta: booting
+    bsp_ws2812_write_grb(0x000020); // blue: power-on
 
     let _krc: i32 = zen_kv_init();
 
@@ -645,7 +645,9 @@ fn task_door(_arg: void*) {
     let last_mqtt_ping: u32 = 0;
     let ping_seq: u16 = 0;
     let ping_fails: u32 = 0;
-    let last_led_key: u32 = 999;
+    let led_last_st: u32 = 99;
+    let led_st_since: u32 = 0;
+    let last_led_grb: u32 = 0xFFFFFFFF;
 
     bsp_wdt_enable();
 
@@ -739,10 +741,25 @@ fn task_door(_arg: void*) {
         let cur: u32 = g_door.state;
         rtos::rtos_mutex_unlock(&g_door_mutex);
 
-        let led_key: u32 = (cur << 1) | (u32)(net_up ? 1 : 0);
-        if led_key != last_led_key {
-            last_led_key = led_key;
-            c6_update_rgb_led(net_up, cur);
+        // Update onboard WS2812B LED using the exact same Wi-Fi patterns as ESP8266 (app/led.zc)
+        let wst: i32 = wifi_drv_get_state();
+        let led_st: u32 = 0;
+        if net_up {
+            led_st = 2;
+        } else if wst > 1 {
+            led_st = 1;
+        } else if has_wifi && !first_join {
+            led_st = 3;
+        }
+        if led_st != led_last_st {
+            led_last_st = led_st;
+            led_st_since = now;
+        }
+        let led_on: bool = led_pattern_on(led_st, now - led_st_since);
+        let grb: u32 = c6_led_color_for_state(led_st, led_on);
+        if grb != last_led_grb {
+            last_led_grb = grb;
+            bsp_ws2812_write_grb(grb);
         }
 
         if cur != last_state {

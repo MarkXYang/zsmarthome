@@ -9,7 +9,7 @@ The ESP32-C6 port (`app/main_esp32c6.zc`) runs the same Zen-C door controller, W
 | Relay control | `GPIO2` | Active-HIGH (`HIGH` = relay ON, glitch-free `LOW` on boot); wire relay `COM + NO` across wall button |
 | Closed limit sensor (Hall / Reed) | `GPIO3` | Internal pull-up enabled; wire NO reed/Hall switch between `GPIO3` and `GND` (active-LOW) |
 | Open limit sensor (Hall / Reed) | `GPIO4` | Internal pull-up enabled; wire NO reed/Hall switch between `GPIO4` and `GND` (active-LOW) |
-| Status RGB LED (WS2812B) | `GPIO8` | Onboard NeoPixel (Green = closed, Amber = open, Blue = moving, Red = fault, Magenta = Wi-Fi joining) |
+| Status RGB LED (WS2812B) | `GPIO8` | Onboard NeoPixel — same Wi-Fi patterns as ESP-01S (`app/led.zc`): slow blue blink = idle, fast blue blink = connecting, solid green = connected, red double-blink = failed |
 | Console / Flashing | USB-C | Built-in USB-Serial/JTAG (`/dev/ttyACM0`) |
 
 > None of `GPIO2`, `GPIO3`, or `GPIO4` are boot-strapping or USB-JTAG pins, so sensors can safely stay LOW at power-on without affecting boot.

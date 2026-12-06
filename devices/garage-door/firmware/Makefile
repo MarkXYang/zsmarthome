@@ -160,15 +160,16 @@ ZENRTOS_C6_SRCS := \
 firmware-esp32c6: $(B)/garage_door_esp32c6.bin $(B)/garage_door_esp32c6.elf
 	@ls -lh $(B)/garage_door_esp32c6.elf $(B)/garage_door_esp32c6.bin
 
-$(B)/garage_door_esp32c6.elf: $(B)/web_ui.c core/door.zc core/debounce.zc app/garage_http.zc app/garage_mqtt.zc app/main_esp32c6.zc $(ZENRTOS_C6_SRCS)
+$(B)/garage_door_esp32c6.elf: $(B)/web_ui.c core/door.zc core/debounce.zc app/garage_http.zc app/garage_mqtt.zc app/led.zc app/main_esp32c6.zc $(ZENRTOS_C6_SRCS)
 	@mkdir -p $(B)
 	$(ZC) transpile --freestanding core/door.zc -o $(B)/door_zc.c
 	$(ZC) transpile --freestanding core/debounce.zc -o $(B)/debounce_zc.c
 	$(ZC) transpile --freestanding app/garage_http.zc -o $(B)/garage_http_zc.c
 	$(ZC) transpile --freestanding app/garage_mqtt.zc -o $(B)/garage_mqtt_zc.c
+	$(ZC) transpile --freestanding app/led.zc -o $(B)/led_zc.c
 	$(ZC) transpile --freestanding app/main_esp32c6.zc -I$(ZENRTOS)/kernel/include -o $(B)/main_esp32c6_zc.c
 	$(CLANG) $(CFLAGS_C6) $(LDFLAGS_C6) \
-	    $(ZENRTOS_C6_SRCS) $(B)/web_ui.c $(B)/door_zc.c $(B)/debounce_zc.c $(B)/garage_http_zc.c $(B)/garage_mqtt_zc.c $(B)/main_esp32c6_zc.c \
+	    $(ZENRTOS_C6_SRCS) $(B)/web_ui.c $(B)/door_zc.c $(B)/debounce_zc.c $(B)/garage_http_zc.c $(B)/garage_mqtt_zc.c $(B)/led_zc.c $(B)/main_esp32c6_zc.c \
 	    $(C6_WIFI_DIR)/include/phy_init_data.c $(C6_WIFI_LIBS) -o $@
 
 $(B)/garage_door_esp32c6.bin: $(B)/garage_door_esp32c6.elf
