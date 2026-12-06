@@ -549,13 +549,12 @@ fn garage_shell_cmd(cmd: char*) -> bool {
 // WS2812B-0807 RGB LED status matching ESP8266 app/led.zc Wi-Fi patterns (0xRRGGBB order on ESP32-C6-Pico):
 //   0 (POWER_ON)  : slow 0.5 Hz blue blink
 //   1 (CONNECTING): fast 5 Hz blue blink
-//   2 (CONNECTED) : solid green
+//   2 (CONNECTED) : solid blue (matches ESP-01S)
 //   3 (FAILED)    : red double-blink
 fn c6_led_color_for_state(led_st: u32, on: bool) -> u32 {
     if !on { return 0x000000; }
-    if led_st == 2 { return 0x002000; } // green (R=00, G=20, B=00)
-    if led_st == 3 { return 0x200000; } // red   (R=20, G=00, B=00)
-    return 0x000020;                  // blue  (R=00, G=00, B=20)
+    if led_st == 3 { return 0x200000; } // red  (R=20, G=00, B=00)
+    return 0x000020;                  // blue (R=00, G=00, B=20)
 }
 
 fn task_door(_arg: void*) {
