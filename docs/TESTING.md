@@ -52,6 +52,16 @@ curl -X POST --data-binary @devices/garage-door/firmware/build/garage_door_esp82
   "http://$HOST/api/ota?apply=1"
 ```
 
+### Remote Shell over Wi-Fi (`POST /api/shell` / `wifi_shell.py`)
+Run any `zensh>` command over Wi-Fi without a USB cable (protected by `door token`):
+```bash
+# One-shot via curl
+curl -X POST -H "Authorization: Bearer $TOKEN" -d "wifi status" "http://$HOST/api/shell?t=$TOKEN"
+
+# Interactive shell with history
+python3 devices/garage-door/scripts/wifi_shell.py "$HOST" -t "$TOKEN"
+```
+
 ---
 
 ## 3. Automated Open/Close Stress Test Script

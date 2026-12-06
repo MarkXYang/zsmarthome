@@ -94,6 +94,7 @@ extern fn bsp_wdt_feed();
 extern fn bsp_shell_banner();
 extern fn bsp_shell_poll(sensor_q: rtos::rtos_queue_t*, latest_temp: u32,
                          led_auto_blink: u32*, telemetry_log_on: u32*);
+extern fn bsp_shell_run_capture(cmd: char*, out_buf: char*, cap: usize) -> usize;
 extern fn bsp_starts_with(s: char*, prefix: char*) -> bool;
 extern fn bsp_streq(a: char*, b: char*) -> bool;
 extern fn bsp_copy_token(s: char*, dst: char*, cap: u32) -> u32;
@@ -319,6 +320,38 @@ fn garage_on_http(slot: i32, req: u8*, rlen: usize, hdr_end: usize, tx: u8*, tx_
     if gh_starts_with(req, rlen, "GET /api/crash ") {
         let clen: usize = crash_format_json((char*)tx, tx_cap);
         zen_httpd_send_response(slot, "200 OK", "application/json", tx, clen);
+        return true;
+    }
+    if gh_starts_with(req, rlen, "POST /api/shell ") || gh_starts_with(req, rlen, "POST /api/shell?") {
+        if !garage_auth_ok(req, rlen, &g_door_token[0]) {
+            let msg: char* = "Unauthorized\n";
+            zen_httpd_send_response(slot, "401 Unauthorized", "text/plain", (u8*)msg, (usize)13);
+            return true;
+        }
+        let cmd_buf: char[96];
+        let clen: usize = 0;
+        if rlen > hdr_end {
+            let blen: usize = rlen - hdr_end;
+            if blen > 95 { blen = 95; }
+            let i: usize = 0;
+            while i < blen {
+                cmd_buf[i] = (char)req[hdr_end + i];
+                i = i + 1;
+            }
+            clen = blen;
+        }
+        while clen > 0 && (cmd_buf[clen - 1] == '\r' || cmd_buf[clen - 1] == '\n' ||
+                           cmd_buf[clen - 1] == ' ' || cmd_buf[clen - 1] == '\t') {
+            clen = clen - 1;
+        }
+        cmd_buf[clen] = '\0';
+        if clen == 0 {
+            let msg: char* = "Empty command\n";
+            zen_httpd_send_response(slot, "400 Bad Request", "text/plain", (u8*)msg, (usize)14);
+            return true;
+        }
+        let olen: usize = bsp_shell_run_capture(&cmd_buf[0], (char*)tx, tx_cap);
+        zen_httpd_send_response(slot, "200 OK", "text/plain; charset=utf-8", tx, olen);
         return true;
     }
     if gh_starts_with(req, rlen, "GET /api/door ") || gh_starts_with(req, rlen, "GET /api/door?") {
