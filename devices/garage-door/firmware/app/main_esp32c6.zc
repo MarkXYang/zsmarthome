@@ -559,6 +559,10 @@ fn c6_update_rgb_led(net_up: bool, door_st: u32) {
 }
 
 fn task_door(_arg: void*) {
+    // Initialize WS2812B RGB LED here (after rtos_start() enables CLINT_MTIME)
+    bsp_init_led();
+    bsp_ws2812_write_grb(0x001018); // dim magenta: booting
+
     let _krc: i32 = zen_kv_init();
 
     let restored: u32 = GD_UNKNOWN;
@@ -789,10 +793,8 @@ fn task_shell(_arg: void*) {
 }
 
 fn main() -> int {
-    // Glitch-free relay LOW on GPIO2 + initialize WS2812 RGB LED on GPIO8
+    // Glitch-free relay LOW on GPIO2 as early as possible (before scheduler starts)
     bsp_gpio_out_init(C6_RELAY_PIN, false);
-    bsp_init_led();
-    bsp_ws2812_write_grb(0x001018); // dim magenta: booting
 
     let cpu_hz: u32 = bsp_get_cpu_freq_hz();
     bsp_init_uart(cpu_hz, 115200);
